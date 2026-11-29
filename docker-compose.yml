@@ -1,0 +1,16 @@
+services:
+  eventsaathi:
+    build: .
+    ports:
+      - "127.0.0.1:${EVENTSAATHI_PORT:-3000}:3000"
+    volumes:
+      - eventsaathi-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  eventsaathi-data:

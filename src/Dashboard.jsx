@@ -1,0 +1,135 @@
+import React, { useState } from 'react';
+import { Bell, CalendarDays, Check, CheckCircle2, ClipboardCheck, ClipboardList, Clock3, MapPin, UsersRound } from 'lucide-react';
+import { dateLabel, timeLabel, teamColors } from './api';
+
+function color(id) {
+  return teamColors[id] || 'purple';
+}
+
+function PanelHeading({ icon: Icon, title, description, id, children }) {
+  return <div className="panel-heading">
+    <span className="icon-box purple"><Icon size={20} /></span>
+    <div><h2 id={id}>{title}</h2><p>{description}</p></div>
+    {children}
+  </div>;
+}
+
+export function Hero({ event }) {
+  return <section className="hero" aria-label="Current event">
+    <div className="hero-copy">
+      <span className="hero-label"><i /> Current event</span>
+      <h1>{event?.name || 'Event workspace'}</h1>
+      {event && <div className="hero-meta">
+        <span><MapPin size={16} /> {event.venue}, {event.city}</span>
+        <span><CalendarDays size={16} /> {dateLabel(event.date)}</span>
+      </div>}
+    </div>
+    <div className="hero-art" aria-hidden="true">
+      <div className="orbit orbit-one" /><div className="orbit orbit-two" /><div className="orbit orbit-three" />
+      <div className="hero-wave">{[12, 24, 38, 58, 82, 104, 70, 49, 28, 15].map((height, index) =>
+        <i key={index} style={{ height }} />)}</div>
+    </div>
+  </section>;
+}
+
+export function Stats({ tasks }) {
+  const completed = tasks.filter(task => task.status === 'completed').length;
+  const percent = tasks.length ? Math.round(completed / tasks.length * 100) : 0;
+  const stats = [
+    [ClipboardList, 'Total tasks', tasks.length, 'purple'],
+    [Clock3, 'Open tasks', tasks.length - completed, 'orange'],
+    [CheckCircle2, 'Completed', completed, 'green'],
+  ];
+  return <div className="stats-grid" aria-label="Event progress">
+    {stats.map(([Icon, label, count, tone]) => <div className="stat panel" key={label}>
+      <span className={'icon-box ' + tone}><Icon size={19} /></span>
+      <div><span className="stat-label">{label}</span><strong>{count}</strong></div>
+    </div>)}
+    <div className="stat panel">
+      <div className="progress-ring" style={{ '--progress': percent + '%' }} aria-hidden="true"><span /></div>
+      <div><span className="stat-label">Event progress</span><strong>{percent}%</strong></div>
+    </div>
+  </div>;
+}
+
+export function Tasks({ tasks, teams, preview, onView, onAction }) {
+  const [filter, setFilter] = useState('all');
+  const filtered = tasks.filter(task => filter === 'all' || task.status === filter);
+  const id = preview ? 'task-preview-title' : 'board-title';
+  return <section className="panel tasks-panel" aria-labelledby={id}>
+    <PanelHeading icon={ClipboardCheck} title="Task board" description="Assignments and deadlines" id={id}>
+      {preview && <button onClick={onView} className="plain-action push" type="button">View all</button>}
+    </PanelHeading>
+    <div className="filters" aria-label="Filter tasks">
+      {[['all', 'All'], ['open', 'Open'], ['completed', 'Completed']].map(([value, label]) =>
+        <button type="button" key={value} aria-pressed={filter === value}
+          className={filter === value ? 'selected' : ''} onClick={() => setFilter(value)}>{label}</button>)}
+    </div>
+    <div className="task-list">
+      {(preview ? filtered.slice(0, 4) : filtered).map(task => {
+        const complete = task.status === 'completed';
+        return <article key={task.id} className="task-card">
+          <div className="task-top">
+            <span className={complete ? 'task-indicator done' : 'task-indicator'}>{complete && <Check size={12} />}</span>
+            <h3>{task.title}</h3>
+            <span className={'status-pill ' + (complete ? 'green' : 'orange')}>{complete ? 'Completed' : 'Open'}</span>
+          </div>
+          <div className="task-meta">
+            <span className={'team-pill ' + color(task.team)}>{teams[task.team]?.name || task.team}</span>
+            <span title={dateLabel(task.due_at) + ' · ' + timeLabel(task.due_at) + ' IST'}>
+              <Clock3 size={14} /> {dateLabel(task.due_at).split(' ').slice(0, 2).join(' ')} · {timeLabel(task.due_at)}
+            </span>
+            <span className="task-id">#{task.id}</span>
+            <button type="button" className="plain-action" aria-label={'Edit ' + task.title}
+              onClick={() => onAction('edit', task.id)}>Edit</button>
+            <button type="button" className="plain-action" aria-label={'Delete ' + task.title}
+              onClick={() => onAction('delete', task.id)}>Delete</button>
+          </div>
+        </article>;
+      })}
+      {!filtered.length && <p className="empty">No {filter === 'all' ? '' : filter + ' '}tasks to show.</p>}
+    </div>
+  </section>;
+}
+
+export function Teams({ teams, tasks, id }) {
+  return <section className="panel info-panel" aria-labelledby={id}>
+    <PanelHeading icon={UsersRound} title="Team directory" description="Leads and responsibilities" id={id} />
+    <div className="team-list">{teams.map(team => {
+      const count = tasks.filter(task => task.team === team.id && task.status === 'open').length;
+      return <div className="team-row" key={team.id}>
+        <span className={'team-avatar ' + color(team.id)}>{team.lead.split(' ').map(word => word[0]).join('')}</span>
+        <div><h3>{team.name}</h3><p>{team.lead} · {team.role}</p></div>
+        <span className="team-count push">{count} open</span>
+      </div>;
+    })}</div>
+  </section>;
+}
+
+export function Itinerary({ event, items, teams, id }) {
+  return <section className="panel info-panel" aria-labelledby={id}>
+    <PanelHeading icon={CalendarDays} title="Event itinerary" description={event ? dateLabel(event.date) + ' · IST' : 'Run of show'} id={id} />
+    <ol className="itinerary">{items.map(item => {
+      const startsAt = item.starts_at || event.date + 'T' + item.time + ':00+05:30';
+      return <li key={item.time}>
+        <time dateTime={startsAt}>{timeLabel(startsAt)}</time><span className="timeline-dot" />
+        <div><h3>{item.title}</h3><p>{teams[item.team]?.name}</p></div>
+      </li>;
+    })}</ol>
+  </section>;
+}
+
+export function Activity({ items, teams }) {
+  return <section className="panel info-panel" aria-labelledby="activity-heading">
+    <PanelHeading icon={Bell} title="Recent activity" description="Latest updates from the task board" id="activity-heading" />
+    <div className="activity-list">{items.map(item => {
+      const completed = item.action === 'completed';
+      const Icon = completed ? CheckCircle2 : ClipboardList;
+      return <div className="activity-row" key={item.id}>
+        <span className={'icon-box ' + (completed ? 'green' : 'purple')}><Icon size={16} /></span>
+        <div><h3>{item.title}</h3><p>{completed ? 'Completed' : 'Assigned'} · {teams[item.team]?.name}</p></div>
+        <time className="push">{timeLabel(item.occurred_at)}</time>
+      </div>;
+    })}</div>
+  </section>;
+}

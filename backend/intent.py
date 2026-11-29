@@ -1,0 +1,118 @@
+"""Route a transcript before attempting to interpret task details."""
+from dataclasses import dataclass
+from enum import StrEnum
+import re
+
+from .deadline import WORD
+from .event import TEAMS
+from .parser import NO, clean, completion_title, is_confirmation, words
+
+
+class Intent(StrEnum):
+    CREATE = "create"
+    COMPLETE = "complete"
+    PENDING = "list_pending"
+    COMPLETED = "list_completed"
+    PROGRESS = "event_progress"
+    ITINERARY = "today_itinerary"
+    CONFIRM = "confirm"
+    CANCEL = "cancel"
+    CORRECT = "correct"
+    EDIT = "edit"
+    DELETE = "delete"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class Instruction:
+    intent: Intent
+    value: str = ""
+    today: bool = False
+
+
+def bounded(pattern):
+    return rf"(?<!{WORD})(?:{pattern})(?!{WORD})"
+
+
+TODAY = bounded(r"today|todays|aaj|aj|आज")
+READ = bounded(r"show|list|tell|give|display|read|check|what(?:s| is| are)?|how|batao|bataiye|dikhao|dikhaiye|sunao|बताओ|बताइए|बताएं|दिखाओ|दिखाइए|दिखाएं|सुनाओ|क्या|कितन[ेीा]")
+TASKS = bounded(r"tasks?|kaam|kam|टास्क(?:्स)?|काम|कार्य")
+PENDING = bounded(r"pending|open|outstanding|remaining|not completed|not done|left|baaki|baki|adhur[ae]|पेंडिंग|पेन्डिंग|बाकी|बाक़ी|अधूरे|लंबित|शेष|बचे हुए")
+COMPLETED = bounded(r"completed|done|finished|poore|pure|complete|कंप्लीट(?:ेड)?|कम्प्लीट(?:ेड)?|पूरे|पूर्ण|सम्पन्न|संपन्न")
+PROGRESS = bounded(r"progress|status|pragati|प्रगति|स्टेटस|प्रोग्रेस|कितना काम (?:पूरा )?हुआ|kitna kaam (?:poora |pura )?hua|how much (?:of the )?work is done")
+ITINERARY = bounded(r"itinerary|schedule|agenda|run of show|karyakram|कार्यक्रम|शेड्यूल|इटिनरेरी|एजेंडा")
+
+CREATE_PREFIX = re.compile(
+    rf"^(?:(?:please|कृपया|can you|could you)\s+)?(?:assign(?:\s|$)|(?:create|add|schedule|make)\s+(?:(?:a|an|new)\s+)*(?:task|assignment)(?!{WORD})"
+    rf"|set up a task\b|(?:(?:एक|नया)\s+)*(?:टास्क|कार्य|काम)\s+(?:बनाओ|बनाइए|जोड़ो|जोड़ें|असाइन करो)"
+    rf"|(?:(?:ek|naya)\s+)*(?:task|kaam)\s+(?:banao|bana do|jodo))",
+    re.I,
+)
+CREATE_SUFFIX = bounded(r"assign karo|assign kar do|asign karo|asain karo|saunp do|saump do|असाइन करो|असाइन कर दो|असाइन करना है|सौंप दो|सौंप दें|सौंपो")
+TEAM_CUE = bounded(r"team|crew|टीम|दल|" + "|".join(re.escape(team["name"].lower()) for team in TEAMS)
+                   + "|" + "|".join(re.escape(team["hindi"]) for team in TEAMS))
+PROGRESS_QUESTION = bounded(r"कितना काम (?:पूरा )?हुआ|kitna kaam (?:poora |pura )?hua|how much (?:of the )?work is done")
+
+CORRECT = re.compile(
+    r"^(?:(?:please|कृपया)\s+)?(?:correct(?:\s+(?:that|it|my last instruction))?|actually|make it|"
+    r"rename(?:\s+(?:it|task))?\s+to|change (?:the )?(?:deadline|time|team|title|task name)(?:\s+to)?|"
+    r"(?:deadline|time|team|naam)(?:\s+ko)?\s+(?:change karo|badlo)|sudhar[oa]|badal do|"
+    r"(?:समय|समय सीमा|टीम|नाम)\s+(?:बदलो|बदल दो|बदलें)|सही करो|सुधारो|बदल दो)(?=\s|$|[,.:])",
+    re.I,
+)
+MANAGEMENT_PREFIX = re.compile(
+    r"^(?:(?:please|कृपया)\s+)?(?P<action>edit|update|change|delete|remove|एडिट|अपडेट|बदलो|हटाओ|डिलीट)\s+(?P<target>.+)$",
+    re.I,
+)
+MANAGEMENT_SUFFIX = re.compile(
+    r"^(?P<target>.+?)\s+(?:ko\s+|को\s+)?(?P<action>edit karo|update karo|delete karo|hata do|hatao|"
+    r"एडिट करो|बदलो|हटाओ|हटा दो|डिलीट करो)$",
+    re.I,
+)
+DELETE_WORDS = {"delete", "remove", "हटाओ", "डिलीट", "delete karo", "hata do", "hatao", "हटा दो", "डिलीट करो"}
+SHORT_QUERY = re.compile(
+    r"^(?:(?:please|aaj ke|aaj ka|aaj ki|आज के|आज का|आज की|today s|todays|today|event)\s+)*"
+    r"(?:(?:pending|completed|open|remaining|done|baaki|baki|पेंडिंग|बाकी|पूरे|पूर्ण)\s+(?:tasks?|काम|टास्क|kaam)"
+    r"|(?:event\s+)?(?:progress|status|प्रगति|प्रोग्रेस|itinerary|schedule|agenda|कार्यक्रम|शेड्यूल))$"
+)
+NON_INSTRUCTION = re.compile(
+        r"^(?:don t|do not|please don t|please do not|mat|मत|i said|he said|she said|they said|"
+        r"someone said|you said|usne kaha|उसने कहा|मैंने कहा)(?=\s|$)"
+    )
+
+
+def classify(text):
+    raw = clean(text).strip(" .,!?।")
+    normalized = words(raw)
+    if normalized in NO:
+        return Instruction(Intent.CANCEL)
+    if is_confirmation(normalized):
+        return Instruction(Intent.CONFIRM)
+    if not normalized or NON_INSTRUCTION.search(normalized):
+        return Instruction(Intent.UNKNOWN)
+    if match := CORRECT.match(raw):
+        return Instruction(Intent.CORRECT, raw[match.end():].strip(" ,.:"))
+    if match := MANAGEMENT_PREFIX.fullmatch(raw) or MANAGEMENT_SUFFIX.fullmatch(raw):
+        intent = Intent.DELETE if words(match["action"]) in DELETE_WORDS else Intent.EDIT
+        return Instruction(intent, match["target"].strip())
+    if CREATE_PREFIX.match(raw) or (
+        re.search(CREATE_SUFFIX, raw, re.I) and (re.search(TEAM_CUE, normalized) or re.search(TASKS, normalized))
+    ):
+        return Instruction(Intent.CREATE, raw)
+
+    is_query = bool(re.search(READ, normalized) or SHORT_QUERY.fullmatch(normalized) or re.search(PROGRESS_QUESTION, normalized))
+    if is_query:
+        today = bool(re.search(TODAY, normalized))
+        if re.search(TASKS, normalized):
+            if re.search(PENDING, normalized):
+                return Instruction(Intent.PENDING, today=today)
+            if re.search(COMPLETED, normalized):
+                return Instruction(Intent.COMPLETED, today=today)
+        if re.search(ITINERARY, normalized):
+            return Instruction(Intent.ITINERARY, today=True)
+        if re.search(PROGRESS, normalized):
+            return Instruction(Intent.PROGRESS)
+
+    if title := completion_title(raw):
+        return Instruction(Intent.COMPLETE, title)
+    return Instruction(Intent.UNKNOWN)

@@ -1,0 +1,306 @@
+"""Apply one intent to a conversation draft and its task records."""
+from datetime import datetime
+import re
+from uuid import uuid4
+
+from .deadline import NUMBER_WORDS, candidate_day, period_answer
+from .event import IST
+from .intent import Intent, classify
+from .parser import clean, parse, spoken_deadline, task_key, words
+from .replies import localized_team, read_query, reply, unknown
+from .store import Store
+
+QUERIES = {Intent.PENDING, Intent.COMPLETED, Intent.PROGRESS, Intent.ITINERARY}
+MUTATIONS = {"created", "completed", "edited", "deleted"}
+DETAIL_FIELDS = ("title", "team", "due_at")
+FIELD_LABELS = {
+    "title": r"^(?:rename(?:\s+(?:it|task))?\s+to|(?:(?:change|set)\s+)?(?:the\s+)?(?:task name|task title|title)(?:\s+(?:is|to|should be))?|(?:kaam|task) ka naam(?: hai)?|(?:काम|टास्क) का नाम(?: है)?|नाम बद(?:लो|ल दो))\s+",
+    "team": r"^(?:(?:(?:change|set)\s+)?(?:the\s+)?(?:team|assignee)(?:\s+(?:is|to|should be))?|team(?:\s+ko)?\s+(?:change karo|badlo)|(?:टीम|ज़िम्मेदार टीम)(?:\s+(?:है|बदलो|बदल दो)))\s+",
+    "due_at": r"^(?:(?:(?:change|set)\s+)?(?:the\s+)?(?:deadline|time|due time)(?:\s+(?:is|to|should be))?|(?:deadline|time)(?:\s+ko)?\s+(?:change karo|badlo)|(?:समय सीमा|समय)(?:\s+(?:है|बदलो|बदल दो)))\s+",
+}
+
+
+def make_draft(operation, phase="collecting", **values):
+    return {"operation": operation, "phase": phase, "ready": phase == "awaiting_confirmation", **values}
+
+
+def confirmation(turn, draft, now):
+    if draft["phase"] != "awaiting_confirmation":
+        draft = {**draft, "phase": "awaiting_confirmation", "ready": True, "confirmation_id": uuid4().hex}
+    title = draft["title"]
+    operation = draft["operation"]
+    if operation == "complete":
+        return reply(turn, "confirm", f'Mark “{title}” as completed? Say yes to proceed.',
+                     f'“{title}” को पूरा दर्ज कर दूँ? आगे बढ़ने के लिए हाँ कहें।',
+                     f'“{title}” complete mark kar doon? Aage badhne ke liye haan boliye.', draft)
+    if operation == "delete":
+        return reply(turn, "confirm", f'Delete task #{draft["task_id"]} “{title}”? Say yes to proceed.',
+                     f'टास्क #{draft["task_id"]} “{title}” हटा दूँ? आगे बढ़ने के लिए हाँ कहें।',
+                     f'Task #{draft["task_id"]} “{title}” delete kar doon? Aage badhne ke liye haan boliye.', draft)
+    team = localized_team(turn, draft["team"])
+    en, hi, roman = (spoken_deadline(draft["due_at"], now, lang) for lang in ("en", "hi", "hinglish"))
+    if operation == "edit":
+        return reply(turn, "confirm", f'Save changes to task #{draft["task_id"]} as “{title}”, {team}, due {en} IST? Say yes to proceed.',
+                     f'टास्क #{draft["task_id"]} को “{title}”, {team} टीम, समय {hi} के साथ बदल दूँ? हाँ कहें।',
+                     f'Task #{draft["task_id"]} ko “{title}”, {team} team aur {roman} ki deadline ke saath update kar doon? Haan boliye.', draft)
+    return reply(turn, "confirm", f'Assign “{title}” to {team}, due {en} IST? Say yes to proceed.',
+                 f'“{title}” {team} टीम को सौंप दूँ? समय सीमा {hi}, भारतीय समय है। आगे बढ़ने के लिए हाँ कहें।',
+                 f'“{title}” {team} team ko assign kar doon? Deadline {roman}, Indian time hai. Aage badhne ke liye haan boliye.', draft)
+
+
+def clarification(turn, draft, now):
+    if options := draft.get("time_options"):
+        en = [spoken_deadline(t, now, "en") for t in options]
+        hi = [spoken_deadline(t, now, "hi") for t in options]
+        roman = [spoken_deadline(t, now, "hinglish") for t in options]
+        return reply(turn, "clarify", f"Did you mean {en[0]} or {en[1]} IST?",
+                     f"आपका मतलब {hi[0]} है या {hi[1]}?", f"{roman[0]} ya {roman[1]}? Kaunsa time rakhein?", draft)
+
+    if draft["phase"] == "awaiting_task":
+        suffix = " " + ", ".join(f'#{row["id"]} {row["title"]}' for row in draft.get("choices", [])[:4])
+        return reply(turn, "clarify", "Please say the exact task name or task number." + suffix,
+                     "काम का पूरा नाम या नंबर बताइए।" + suffix,
+                     "Task ka poora naam ya task number boliye." + suffix, draft)
+
+    fields = [
+        ("title", "the task name (say ‘task name is…’)", "काम का नाम (कहें ‘काम का नाम है…’)", "task ka naam (boliye ‘kaam ka naam hai…’)"),
+        ("team", "the responsible team", "ज़िम्मेदार टीम", "responsible team"),
+        ("due_at", "the deadline", "समय सीमा", "deadline"),
+    ]
+    missing = [entry for entry in fields if not draft.get(entry[0])]
+    if draft["operation"] == "edit" and not missing:
+        task = draft["original"]
+        current = localized_team(turn, task["team"])
+        return reply(turn, "clarify",
+                     f'Editing “{task["title"]}” ({current}). Say “rename to…”, “team is…” or “deadline is…”.',
+                     f'“{task["title"]}” ({current}) बदल रहे हैं। कहें “काम का नाम है…”, “टीम है…” या “समय है…”।',
+                     f'“{task["title"]}” ({current}) edit kar rahe hain. Boliye “rename to…”, “team is…” ya “deadline is…”.', draft)
+    en, hi, roman = (", ".join(entry[index] for entry in missing) for index in (1, 2, 3))
+    if draft.get("team_conflict"):
+        return reply(turn, "clarify", f"I heard multiple teams. Please give {en}.",
+                     f"एक से ज़्यादा टीमें सुनाई दीं। कृपया बताएं: {hi}।",
+                     f"Ek se zyada teams sunai di. Please batayein: {roman}.", draft)
+    return reply(turn, "clarify", f"Please tell me {en}.", f"कृपया बताइए: {hi}।", f"Please batayein: {roman}.", draft)
+
+
+def task_id(text, allow_spoken_number=False):
+    prefix = re.match(r"^(?:task(?: number)?|number|टास्क(?: नंबर)?|नंबर)\s+", text, re.I)
+    value = text[prefix.end():] if prefix else text
+    number = value.removeprefix("#")
+    if re.fullmatch(r"[0-9]{1,12}", number):
+        return int(number)
+    if prefix or allow_spoken_number:
+        return NUMBER_WORDS.get(words(number))
+    return None
+
+
+def targets(db, value, *, choices=(), exact_only=False, allow_spoken_number=False):
+    rows = Store.read_tasks(db)
+    if choices:
+        allowed = {row["id"] for row in choices}
+        rows = [row for row in rows if row["id"] in allowed]
+    identifier = task_id(value, allow_spoken_number=allow_spoken_number)
+    if identifier is not None:
+        return [row for row in rows if row["id"] == identifier]
+    key = task_key(value)
+    candidates = [(row, task_key(row["title"])) for row in rows]
+    exact = [row for row, name in candidates if name == key]
+    if exact or exact_only or not key:
+        return exact
+    return [row for row, name in candidates if f" {key} " in f" {name} "]
+
+
+def begin_task_action(db, turn, operation, value, now, previous=None):
+    matches = targets(db, value, choices=previous.get("choices", []) if previous else [],
+                      exact_only=bool(previous), allow_spoken_number=bool(previous))
+    if operation == "complete":
+        open_rows = [row for row in matches if row["status"] == "open"]
+        if matches and not open_rows:
+            return reply(turn, "info", "That task is already completed.", "वह काम पहले से पूरा है।",
+                         "Woh task pehle se complete hai.")
+        matches = open_rows
+    if len(matches) != 1:
+        if previous and not matches:
+            return unknown(turn, previous)
+        choices = [{"id": row["id"], "title": row["title"]} for row in matches]
+        draft = make_draft(operation, "awaiting_task", choices=choices)
+        candidates = " " + ", ".join(f'#{row["id"]} {row["title"]}' for row in choices[:4])
+        if choices:
+            return reply(turn, "clarify", "More than one task matches. Say the full title or task number." + candidates,
+                         "एक से ज़्यादा काम मिले। पूरा नाम या नंबर बताइए।" + candidates,
+                         "Ek se zyada tasks mile. Poora naam ya task number boliye." + candidates, draft)
+        return reply(turn, "clarify", f'I couldn’t find “{value}”. Say the exact task name or task number.',
+                     f'“{value}” नहीं मिला। काम का पूरा नाम या नंबर बताइए।',
+                     f'“{value}” nahi mila. Task ka poora naam ya number boliye.', draft)
+    task = matches[0]
+    draft = make_draft(operation, task_id=task["id"], original=task, **{field: task[field] for field in DETAIL_FIELDS})
+    return clarification(turn, draft, now) if operation == "edit" else confirmation(turn, draft, now)
+
+
+def update_fields(draft, value, now, *, full=False):
+    """Apply only an explicit command or a reply constrained by the current fields."""
+    updated = {**draft, "phase": "collecting", "ready": False}
+    options = draft.get("time_options", [])
+    value = clean(value).strip(" ,.!?।")
+    if options and (chosen := period_answer(value, options)):
+        updated["due_at"] = chosen
+        updated.pop("time_options", None)
+        return updated
+
+    field = None
+    if not full:
+        for name, pattern in FIELD_LABELS.items():
+            if match := re.match(pattern, value, re.I):
+                field = name
+                value = value[match.end():].strip(" ,.:")
+                break
+        if field == "title":
+            if value and any(char.isalpha() for char in value):
+                updated["title"] = value
+                return updated
+            return None
+
+    parsed = parse(value, now, reference_day=candidate_day(options))
+    if not full and parsed.title:
+        return None
+    resolved = False
+    if full and parsed.title:
+        updated["title"] = parsed.title
+        resolved = True
+    if field != "due_at" and (parsed.team or parsed.team_conflict):
+        if parsed.team_conflict:
+            updated.pop("team", None)
+            updated["team_conflict"] = True
+        else:
+            updated["team"] = parsed.team
+            updated.pop("team_conflict", None)
+        resolved = True
+    if field != "team" and (parsed.due_at or parsed.time_options):
+        if parsed.due_at:
+            updated["due_at"] = parsed.due_at
+            updated.pop("time_options", None)
+        else:
+            updated["time_options"] = parsed.time_options
+            updated.pop("due_at", None)
+        resolved = True
+    if full or resolved:
+        return updated
+    return None
+
+
+def review(turn, draft, now):
+    if all(draft.get(field) for field in DETAIL_FIELDS):
+        if draft["operation"] == "edit" and all(draft[field] == draft["original"][field] for field in DETAIL_FIELDS):
+            return clarification(turn, draft, now)
+        return confirmation(turn, draft, now)
+    return clarification(turn, draft, now)
+
+
+def duplicate(db, draft):
+    rows = db.execute("""SELECT id, title, due_at FROM tasks
+                         WHERE deleted_at IS NULL AND team = ? AND id != ?""",
+                      (draft["team"], draft.get("task_id", 0)))
+    due = datetime.fromisoformat(draft["due_at"]).astimezone(IST)
+    return any(task_key(row["title"]) == task_key(draft["title"])
+               and datetime.fromisoformat(row["due_at"]).astimezone(IST) == due for row in rows)
+
+
+def apply_confirmation(db, turn, draft, now):
+    title = draft["title"]
+    operation = draft["operation"]
+    moment = now.isoformat()
+    identifier = draft.get("task_id")
+    if operation != "create":
+        row = db.execute("SELECT * FROM tasks WHERE id = ? AND deleted_at IS NULL", (identifier,)).fetchone()
+        snapshot = draft["original"]
+        if row is None or any(row[key] != snapshot[key] for key in (*DETAIL_FIELDS, "status")):
+            return reply(turn, "info", "That task changed. Please review it before trying again.",
+                         "वह काम बदल चुका है। दोबारा निर्देश देने से पहले उसे देख लें।",
+                         "Woh task badal gaya hai. Phir se command dene se pehle task dekh lijiye.")
+    if operation in {"create", "edit"} and duplicate(db, draft):
+        return reply(turn, "info", "That task already exists with the same team and deadline.",
+                     "उसी टीम और समय सीमा के साथ यह काम पहले से मौजूद है।",
+                     "Isi team aur deadline ke saath yeh task pehle se hai.")
+    if operation == "create":
+        cursor = db.execute("""INSERT INTO tasks (title, team, due_at, status, created_at)
+                               VALUES (?, ?, ?, 'open', ?)""", (title, draft["team"], draft["due_at"], moment))
+        db.execute("INSERT INTO activity (task_id, action, occurred_at) VALUES (?, 'created', ?)",
+                   (cursor.lastrowid, moment))
+        team = localized_team(turn, draft["team"])
+        return reply(turn, "created", f'Assigned “{title}” to {team}.',
+                     f'“{title}” {team} टीम को सौंप दिया।', f'“{title}” {team} team ko assign kar diya.')
+    if operation == "edit":
+        db.execute("UPDATE tasks SET title = ?, team = ?, due_at = ? WHERE id = ?",
+                   (title, draft["team"], draft["due_at"], identifier))
+        return reply(turn, "edited", f'Saved changes to “{title}”.',
+                     f'“{title}” में बदलाव सहेज दिए।', f'“{title}” ke changes save ho gaye.')
+    if operation == "delete":
+        db.execute("UPDATE tasks SET deleted_at = ? WHERE id = ?", (moment, identifier))
+        return reply(turn, "deleted", f'Deleted “{title}”.', f'“{title}” हटा दिया।', f'“{title}” delete kar diya.')
+
+    db.execute("UPDATE tasks SET status = 'completed', completed_at = ? WHERE id = ?", (moment, identifier))
+    db.execute("INSERT INTO activity (task_id, action, occurred_at) VALUES (?, 'completed', ?)", (identifier, moment))
+    return reply(turn, "completed", f'Marked “{title}” as completed.',
+                 f'“{title}” पूरा दर्ज हो गया।', f'“{title}” complete mark ho gaya.')
+
+
+def process_turn(db, turn, now, draft):
+    # Earlier builds could propose tasks from unrelated speech. Require a fresh proposal for those drafts.
+    if draft and "phase" not in draft:
+        draft = None
+    instruction = classify(turn.text)
+    intent = instruction.intent
+
+    if intent in QUERIES:
+        return read_query(db, turn, instruction, now, draft)
+    if intent == Intent.CANCEL:
+        return reply(turn, "cancelled", "Cancelled. What would you like to do next?",
+                     "रद्द कर दिया। अब आप क्या करना चाहेंगे?", "Cancel kar diya. Ab kya karna hai?")
+    if intent == Intent.CONFIRM:
+        if draft and draft["phase"] == "awaiting_confirmation":
+            if turn.confirmation_id and turn.confirmation_id != draft.get("confirmation_id"):
+                return confirmation(turn, draft, now)
+            return apply_confirmation(db, turn, draft, now)
+        if draft:
+            return clarification(turn, draft, now)
+        return reply(turn, "info", "There is no instruction ready to confirm.",
+                     "पुष्टि के लिए कोई निर्देश तैयार नहीं है।", "Confirm karne ke liye koi instruction taiyaar nahi hai.")
+
+    if intent == Intent.CORRECT:
+        if not draft:
+            return reply(turn, "info", "There is no unfinished instruction to correct. To change a saved task, say ‘edit task’ and its number.",
+                         "बदलने के लिए कोई अधूरा निर्देश नहीं है। सहेजा हुआ काम बदलने के लिए ‘टास्क बदलो’ और उसका नंबर बोलें।",
+                         "Correct karne ke liye koi pending instruction nahi hai. Saved task badalne ke liye uska number bolkar edit maangiye.")
+        if draft["operation"] not in {"create", "edit"}:
+            return begin_task_action(db, turn, draft["operation"], instruction.value, now) if instruction.value else unknown(turn, draft)
+        replacement = classify(instruction.value)
+        if replacement.intent == Intent.CREATE:
+            base = make_draft("create") if draft["operation"] == "create" else draft
+            return review(turn, update_fields(base, replacement.value, now, full=True), now)
+        # A correction can begin with more than one cue, for example “actually, make it 6 PM”.
+        candidates = [turn.text, instruction.value]
+        if replacement.intent == Intent.CORRECT:
+            candidates.append(replacement.value)
+        for candidate in candidates:
+            if updated := update_fields(draft, candidate, now):
+                return review(turn, updated, now)
+        return unknown(turn, draft)
+
+    if intent == Intent.CREATE:
+        if draft and not turn.replace:
+            return confirmation(turn, draft, now) if draft["ready"] else clarification(turn, draft, now)
+        return review(turn, update_fields(make_draft("create"), instruction.value, now, full=True), now)
+
+    if intent in {Intent.COMPLETE, Intent.EDIT, Intent.DELETE}:
+        if draft and not turn.replace:
+            if draft["phase"] == "awaiting_task" and draft["operation"] == intent.value:
+                return begin_task_action(db, turn, intent.value, instruction.value, now, previous=draft)
+            return confirmation(turn, draft, now) if draft["ready"] else clarification(turn, draft, now)
+        return begin_task_action(db, turn, intent.value, instruction.value, now)
+
+    if draft and draft["phase"] == "collecting":
+        if updated := update_fields(draft, turn.text, now):
+            return review(turn, updated, now)
+    if draft and draft["phase"] == "awaiting_task":
+        return begin_task_action(db, turn, draft["operation"], clean(turn.text).rstrip(".!?। "), now, previous=draft)
+    return unknown(turn, draft)

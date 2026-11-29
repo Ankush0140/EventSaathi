@@ -1,0 +1,11 @@
+node_modules
+dist
+.venv
+.git
+data
+**/__pycache__
+.pytest_cache
+.env
+.env.*
+playwright-report
+test-results
