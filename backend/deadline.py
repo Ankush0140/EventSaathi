@@ -17,28 +17,30 @@ WORD = r"[\w\u0900-\u0963\u0966-\u097f]"
 AM = r"(?:a\.?\s*m\.?|ए\s*\.?\s*एम|ऐ\s*\.?\s*एम)"
 PM = r"(?:p\.?\s*m\.?|पी\s*\.?\s*एम)"
 PERIOD = rf"(?:{AM}|{PM})"
-MORNING = r"(?:in the morning|morning|subah|subha|savere|सुबह|सवेरे|प्रातः)"
-AFTERNOON = r"(?:in the afternoon|afternoon|dopahar|dopehar|दोपहर|दुपहर)"
-EVENING = r"(?:in the evening|evening|shaam|sham|शाम|संध्या)"
+MORNING = r"(?:(?:in the |this )?morning|subah|subha|savere|सुबह|सवेरे|प्रातः)"
+AFTERNOON = r"(?:(?:in the |this )?afternoon|dopahar|dopehar|दोपहर|दुपहर)"
+EVENING = r"(?:(?:in the |this )?evening|shaam|sham|शाम|संध्या)"
 NIGHT = r"(?:at night|tonight|raat|rat|रात|रात्रि)"
 PART_OF_DAY = rf"(?:{MORNING}|{AFTERNOON}|{EVENING}|{NIGHT})"
+LOCAL_DAY_PART = r"this (?:morning|afternoon|evening)|tonight"
 DAY = r"(?:today|tomorrow|aaj|aj|kal|आज|कल)"
 DATE_WORD = rf"(?<!{WORD}){DAY}(?!{WORD})"
 
 HOUR = r"(?:\d{1,2}|" + "|".join(NUMBER_WORDS) + ")"
-CLOCK = rf"(?P<hour>{HOUR})(?:\s*[:.]\s*(?P<minute>\d{{2}}))?(?!\d|[:.]\s*\d)"
+CLOCK = rf"(?P<hour>{HOUR})(?:\s*[:.]\s*(?P<minute>\d{{2}}))?(?!\d|[:.]\s*\d)(?:\s+o['’]clock\b)?"
 BAJE = r"(?:baje|bajey|bajay|bje|बजे|बजकर)"
 PREFIX = rf"(?:(?:{DAY})\s+)?(?:(?P<part>{PART_OF_DAY})\s+(?:(?:ke|के)\s+)?)?"
 SUFFIX = rf"(?:\s+(?P<after>{PART_OF_DAY})(?!{WORD}))?(?:\s+{DAY}(?!{WORD}))?"
+PERIOD_SEPARATOR = r"\s*(?:,\s*)?"
 PERIOD_MARK = rf"(?P<period>{PERIOD})(?!{WORD})"
 LEAD = r"(?:due\s+by|by|before|at)"
 LIMIT = rf"(?:\s*(?:tak|तक)(?!{WORD}))?"
 TIME_PATTERNS = [
     rf"(?<!{WORD})(?:{LEAD}\s+)?{PREFIX}{CLOCK}\s*(?:{PERIOD_MARK}\s*)?{BAJE}(?!{WORD})(?:\s*(?P<late_period>{PERIOD})(?!{WORD}))?{LIMIT}{SUFFIX}",
-    rf"(?<!{WORD})(?:{LEAD}\s+)?{PREFIX}{CLOCK}\s*{PERIOD_MARK}(?:\s*{BAJE}(?!{WORD}))?{LIMIT}{SUFFIX}",
-    rf"(?<!{WORD}){LEAD}\s+{PREFIX}{CLOCK}(?:\s*{PERIOD_MARK})?(?!{WORD}){SUFFIX}",
+    rf"(?<!{WORD})(?:{LEAD}\s+)?{PREFIX}{CLOCK}{PERIOD_SEPARATOR}{PERIOD_MARK}(?:\s*{BAJE}(?!{WORD}))?{LIMIT}{SUFFIX}",
+    rf"(?<!{WORD}){LEAD}\s+{PREFIX}{CLOCK}(?:{PERIOD_SEPARATOR}{PERIOD_MARK})?(?!{WORD}){SUFFIX}",
     rf"(?<!{WORD}){PREFIX}(?P<hour>\d{{1,2}}):(?P<minute>\d{{2}})(?!{WORD}){SUFFIX}",
-    rf"^{PREFIX}{CLOCK}(?:\s*{PERIOD_MARK})?{SUFFIX}$",
+    rf"^{PREFIX}{CLOCK}(?:{PERIOD_SEPARATOR}{PERIOD_MARK})?{SUFFIX}$",
 ]
 
 
@@ -70,7 +72,12 @@ def deadline(text, now, reference_day=None):
             return Deadline(match.span())
 
         day_match = re.search(DATE_WORD, match[0], re.I) or re.search(DATE_WORD, text, re.I)
-        day = now.astimezone(IST).date() if day_match else reference_day or now.astimezone(IST).date()
+        today = now.astimezone(IST).date()
+        part_today = any(
+            re.fullmatch(LOCAL_DAY_PART, part, re.I)
+            for part in (parts.get("part"), parts.get("after")) if part
+        )
+        day = today if day_match or part_today else reference_day or today
         if day_match and day_match[0].lower() in {"tomorrow", "kal", "कल"}:
             day += timedelta(days=1)
 
@@ -98,16 +105,20 @@ def deadline(text, now, reference_day=None):
     return Deadline()
 
 
-def period_answer(text, options):
+def period_answer(text, options, now):
     """Resolve a period-only answer against the original clock time and day."""
     text = text.casefold().strip(" .!?।,")
     text = re.sub(r"^(?:it's|it is|i mean|yes|haan|हाँ|हां)\s*,?\s+", "", text)
     text = re.sub(r"\s+(?:please|wala|waala|ka|ke|वाला|का|के)$", "", text)
     if re.fullmatch(rf"(?:{AM}|{MORNING})", text, re.I):
-        return options[0]
-    if re.fullmatch(rf"(?:{PM}|{AFTERNOON}|{EVENING}|{NIGHT})", text, re.I):
-        return options[1]
-    return None
+        chosen = options[0]
+    elif re.fullmatch(rf"(?:{PM}|{AFTERNOON}|{EVENING}|{NIGHT})", text, re.I):
+        chosen = options[1]
+    else:
+        return None
+    if re.fullmatch(LOCAL_DAY_PART, text, re.I):
+        return now.astimezone(IST).date().isoformat() + chosen[10:]
+    return chosen
 
 
 def candidate_day(options):

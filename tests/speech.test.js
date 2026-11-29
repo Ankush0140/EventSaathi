@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dateLabel, timeLabel } from '../src/api.js';
-import { bindReadback, bindRecognition } from '../src/speech.js';
+import { bindReadback, bindRecognition, languages } from '../src/speech.js';
 
 function recognition(events) {
   const recognizer = {};
@@ -107,4 +107,19 @@ test('repeated result events preserve final segments and emit the transcript onl
     ['transcript', 'show pending tasks'],
     ['final', 'show pending tasks'],
   ]);
+});
+
+
+test('English uses en-IN and delivers a finalized English command intact', () => {
+  assert.equal(languages.en.recognition, 'en-IN');
+  assert.equal(languages.hi.recognition, 'hi-IN');
+  assert.equal(languages.hinglish.recognition, 'hi-IN');
+
+  const events = [];
+  const recognizer = recognition(events);
+  const command = 'Assign flower arrangement to the production team by 7 PM today.';
+  emitText(recognizer, 'Assign flower arrangement', false);
+  emitText(recognizer, command, true);
+  recognizer.onend();
+  assert.deepEqual(events.at(-1), ['final', command]);
 });

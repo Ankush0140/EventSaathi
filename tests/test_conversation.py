@@ -445,3 +445,45 @@ def test_existing_sqlite_schema_upgrades_without_losing_tasks(tmp_path):
         assert any(task["title"] == "Existing sound run" for task in dashboard(client)["tasks"])
         assert turn(client, "Delete task #1")["kind"] == "confirm"
         assert turn(client, "yes")["kind"] == "deleted"
+
+
+@pytest.mark.parametrize("deadline_phrase", [
+    "7 PM today",
+    "7:00 p.m. today",
+    "seven P M today",
+    "7, PM today",
+    "seven this evening",
+    "seven o’clock this evening",
+])
+def test_english_assignment_confirmation_and_completion(client, deadline_phrase):
+    title = "flower arrangement"
+    result = turn(client, f"Assign {title} to the production team by {deadline_phrase}.", language="en")
+    assert result["kind"] == "confirm"
+    assert result["draft"]["title"] == title
+    assert result["draft"]["team"] == "production"
+    assert result["draft"]["due_at"] == "2026-06-01T19:00:00+05:30"
+    assert "today at 7:00 PM IST" in result["message"]
+    assert all(task["title"] != title for task in dashboard(client)["tasks"])
+
+    confirmed = turn(client, "Yes, please.", language="en", confirmation_id=result["draft"]["confirmation_id"])
+    assert confirmed["kind"] == "created"
+    assert turn(client, "Yes.", language="en")["kind"] == "info"
+    assert len([task for task in confirmed["dashboard"]["tasks"] if task["title"] == title]) == 1
+
+    completion = turn(client, "Mark flower arrangement as completed.", language="en")
+    assert completion["kind"] == "confirm"
+    task_id = completion["draft"]["task_id"]
+    assert next(task for task in dashboard(client)["tasks"] if task["id"] == task_id)["status"] == "open"
+    saved = turn(client, "Yes.", language="en", confirmation_id=completion["draft"]["confirmation_id"])
+    assert saved["kind"] == "completed"
+    assert next(task for task in saved["dashboard"]["tasks"] if task["id"] == task_id)["status"] == "completed"
+
+
+@pytest.mark.parametrize("reply", ["seven this evening", "this evening"])
+def test_english_this_evening_overrides_ambiguous_tomorrow_draft(client, reply):
+    prompt = turn(client, "Assign flower arrangement to production by seven tomorrow.", language="en")
+    assert prompt["kind"] == "clarify"
+    assert "tomorrow" in prompt["message"]
+    resolved = turn(client, reply, language="en")
+    assert resolved["kind"] == "confirm"
+    assert resolved["draft"]["due_at"] == "2026-06-01T19:00:00+05:30"

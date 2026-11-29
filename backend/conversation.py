@@ -142,7 +142,7 @@ def update_fields(draft, value, now, *, full=False):
     updated = {**draft, "phase": "collecting", "ready": False}
     options = draft.get("time_options", [])
     value = clean(value).strip(" ,.!?।")
-    if options and (chosen := period_answer(value, options)):
+    if options and (chosen := period_answer(value, options, now)):
         updated["due_at"] = chosen
         updated.pop("time_options", None)
         return updated

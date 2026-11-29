@@ -27,7 +27,7 @@ The frontend and API share one origin. A named volume holds the SQLite data acro
 
 | Language | Assign a task | Complete a task |
 | --- | --- | --- |
-| English | Assign print direction signs to the logistics team by 4:15 PM tomorrow. | Mark print direction signs as completed. |
+| English | Assign flower arrangement to the production team by 7 PM today. | Mark flower arrangement as completed. |
 | Hindi | मंच की सजावट शाम ५ बजे तक पूरा करना है, प्रोडक्शन टीम को सौंप दो। | मंच की सजावट पूरी हो गई। |
 | Hinglish | Stage decoration 5 baje tak complete karna hai, production team ko assign karo. | Stage decoration complete mark karo. |
 
@@ -44,7 +44,7 @@ Deadlines use India Standard Time. The parser supports today, tomorrow, 24-hour 
 
 ## Voice and text
 
-Use a browser with Web Speech recognition support, such as Chrome on localhost. Recognition can depend on the browser’s hosted speech service. FastAPI parses transcripts locally and speech synthesis uses the browser’s available voices. Hinglish recognition uses Hindi (India) and accepts transcripts containing Hindi, English, or both.
+Use a browser with Web Speech recognition support, such as Chrome on localhost. Recognition can depend on the browser’s hosted speech service. FastAPI parses transcripts locally and speech synthesis uses the browser’s available voices. English recognition uses English (India), or en-IN. Hinglish recognition uses Hindi (India) and accepts transcripts containing Hindi, English, or both.
 
 If recognition or microphone permission is unavailable, type in **Transcript** and use the send button. **Try an example** fills the field. The conversation shows assistant replies and lets you replay the latest one.
 
