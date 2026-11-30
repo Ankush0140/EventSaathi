@@ -244,11 +244,10 @@ def apply_confirmation(db, turn, draft, now):
                  f'“{title}” पूरा दर्ज हो गया।', f'“{title}” complete mark ho gaya.')
 
 
-def process_turn(db, turn, now, draft):
+def process_turn(db, turn, now, draft, instruction):
     # Earlier builds could propose tasks from unrelated speech. Require a fresh proposal for those drafts.
     if draft and "phase" not in draft:
         draft = None
-    instruction = classify(turn.text)
     intent = instruction.intent
 
     if intent in QUERIES:

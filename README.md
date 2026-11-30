@@ -6,15 +6,15 @@ A voice-first event operations desk for **Wispr × Scaler – India Runs on Voic
 
 ## Run with Docker
 
-Start Docker Desktop in Linux container mode. In the EventSaathi folder, run:
+Use Docker Engine with Linux containers and the Docker Compose v2 plugin. On Windows, start Docker Desktop in Linux container mode. Make sure host port 3000 is available. The first build needs network access to the public container and package registries. In the EventSaathi folder, run:
 
 ```sh
 docker compose up
 ```
 
-Open **http://localhost:3000**. The first run downloads the public base images and dependencies. Use `docker compose up --build` after changing the code. No API keys or environment file are required.
+Open **http://localhost:3000**. Use `docker compose up --build` after changing the code. No API keys or environment file are required.
 
-The frontend and API share one origin. A named volume holds the SQLite data across container restarts and `docker compose down`. See `.env.example` for the optional port override.
+The frontend and API share one origin. A named volume holds the SQLite data across container restarts and `docker compose down`. The default binding is loopback-only (`127.0.0.1:3000`). `.env.example` documents the optional `EVENTSAATHI_PORT` override. The container always listens on port 3000 and checks `/api/health`.
 
 ## Demo walkthrough
 
@@ -41,12 +41,19 @@ Deadlines use India Standard Time. The parser supports today, tomorrow, 24-hour 
 - Say “Change the deadline to 6 PM” or “Rename to…” before confirming to correct a draft. Say “Cancel”, “Nahi”, “Rehne do” or “रद्द करो” to discard it.
 - Use **Edit** or **Delete** on a task card, or say “Edit task number one” or “Delete task number one”. For an edit, give a new name, team or deadline. Say yes or haan only after reviewing the readback.
 
-
 ## Voice and text
 
-Use a browser with Web Speech recognition support, such as Chrome on localhost. Recognition can depend on the browser’s hosted speech service. FastAPI parses transcripts locally and speech synthesis uses the browser’s available voices. English recognition uses English (India), or en-IN. Hinglish recognition uses Hindi (India) and accepts transcripts containing Hindi, English, or both.
+Use a browser with Web Speech recognition support, such as Chrome on localhost. Recognition can depend on the browser’s hosted speech service. FastAPI parses transcripts locally and speech synthesis uses the browser’s available voices. English (India) uses `en-IN`, with English (US) at `en-US` and English (UK) at `en-GB` available as manual alternatives. Hindi and Hinglish use `hi-IN` for recognition. The local parser accepts Hindi, English, and mixed transcripts.
 
 If recognition or microphone permission is unavailable, type in **Transcript** and use the send button. **Try an example** fills the field. The conversation shows assistant replies and lets you replay the latest one.
+
+### Diagnose English voice recognition
+
+Open http://localhost:3000/?voiceDebug=1 to show the temporary diagnostics panel. Select **English (India)**, tap the microphone, and say “Assign flower arrangement to the production team by 7 PM today.” Compare the instance locale, raw and final transcripts, and backend-received text and intent. The backend should receive the transcript in English mode and report the `create` intent.
+
+If the panel shows `language-not-supported`, or if English (India) consistently produces no usable transcript, try **English (US)** or **English (UK)** and repeat the same command. Errors such as `not-allowed`, `audio-capture`, and `network` indicate permission, microphone, or service issues rather than a parser rejection. Use the same command in the text box as a separate backend check.
+
+Changing the speech option aborts the previous capture and clears the unfinished conversation in the UI. Existing tasks are preserved. Diagnostics are opt-in and kept in the current page. The debug echo is not stored in the database.
 
 ## Run directly on Windows
 
@@ -62,7 +69,19 @@ python -m venv .venv
 
 The direct run stores data in `data/eventsaathi.sqlite3`. On macOS or Linux, use `npm` and `.venv/bin/python`.
 
-## Tests
+## Release verification
+
+| Check | Verified result |
+| --- | --- |
+| Backend automated tests | 75 passed |
+| Frontend automated tests | 12 passed |
+| Production frontend build | Passed |
+| Manual live recognition | Pending-task queries passed in English (India), English (US), and English (UK). |
+| Manual Hinglish workflow | The end-to-end workflow passed. |
+| Docker Compose configuration | Validated without an environment file or API keys, with the default loopback binding on port 3000. |
+
+The English live result covers pending-task queries. The automated frontend tests exercise browser event handling with test doubles.
+
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-test.txt
@@ -72,6 +91,14 @@ docker compose config --quiet
 ```
 
 Backend tests use temporary SQLite databases and cover multilingual creation and completion, AM/PM clarification, Kolkata date boundaries, concurrent confirmations, cancellation, retries, and persistence. Additional cases cover intent routing, localized database queries, unrelated speech, revised proposals, and confirmed edit/delete. Frontend unit tests simulate speech events, including duplicate results and no-speech errors, and check Kolkata date and time formatting.
+
+## Dependencies and limitations
+
+- The frontend uses React 18, Tailwind CSS 3, Vite 6, and Lucide icons. The build image uses Node.js 22 and installs from the npm lockfile.
+- The API runs on Python 3.11 with FastAPI, Uvicorn, the Python SQLite module, and tzdata for Asia/Kolkata. The test suite also uses pytest, HTTPX, and Node’s built-in test runner.
+- Voice input requires a compatible browser, microphone permission, and the browser’s speech recognition service. The service may require internet access and vary by locale. Text commands work without speech recognition. Spoken replies depend on the system voices available to the browser.
+- The parser handles the commands in this README using local rules. Open-ended requests and unrecognized phrasing may need to be rephrased or entered through the transcript box.
+- The release is a single-workspace demo with fictional seed data, a fixed team directory, and no sign-in or multi-tenant access control. The sample itinerary is seeded for the first startup date. Today’s queries follow the current date in Kolkata.
 
 ## Application structure
 

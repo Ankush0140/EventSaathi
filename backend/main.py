@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .conversation import MUTATIONS, process_turn
 from .event import IST
+from .intent import classify
 from .store import Store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,6 +24,7 @@ class Turn(BaseModel):
     text: str = Field(min_length=1, max_length=500)
     language: Literal["en", "hi", "hinglish"] = "hinglish"
     replace: bool = False
+    diagnostics: bool = False
     confirmation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
     @field_validator("text")
@@ -76,10 +78,14 @@ def create_app(db_path=None, clock=None, static_directory=None):
                 response = json.loads(receipt[0])
             else:
                 row = db.execute("SELECT draft FROM conversations WHERE session_id = ?", (turn.session_id,)).fetchone()
-                response = process_turn(db, turn, current_time(), json.loads(row[0]) if row else None)
+                instruction = classify(turn.text)
+                response = process_turn(db, turn, current_time(), json.loads(row[0]) if row else None, instruction)
+                response["intent"] = instruction.intent.value
                 save_draft(db, turn, response["draft"])
                 db.execute("INSERT INTO receipts VALUES (?, ?, ?)",
                            (turn.session_id, turn.request_id, json.dumps(response, ensure_ascii=False)))
+            if turn.diagnostics:
+                response["diagnostics"] = {"received_text": turn.text, "language": turn.language}
             if response["kind"] in MUTATIONS:
                 response["dashboard"] = store.read_dashboard(db)
         return response

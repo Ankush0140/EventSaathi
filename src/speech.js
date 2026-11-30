@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 export const languages = {
   hinglish: { label: 'Hinglish', recognition: 'hi-IN', voice: 'en-IN' },
@@ -14,7 +14,9 @@ const errors = {
   'language-not-supported': 'This speech language is unavailable. Choose another language or type below.',
 };
 
-export function bindRecognition(recognizer, { onStart, onPartial, onEnd, onError }) {
+export function bindRecognition(recognizer, {
+  onStart, onPartial, onEnd, onError, onRaw, onRecognitionError, onRelease,
+}) {
   const finals = new Map();
   let displayed = '';
   let ended = false;
@@ -29,6 +31,7 @@ export function bindRecognition(recognizer, { onStart, onPartial, onEnd, onError
   recognizer.onresult = (event) => {
     if (ended) return;
     const interim = new Map();
+    onRaw?.(Array.from(event.results, result => result[0]?.transcript || '').join(' | '));
     Array.from(event.results).forEach((result, index) => {
       const text = result[0]?.transcript?.trim();
       if (!text) return;
@@ -41,8 +44,9 @@ export function bindRecognition(recognizer, { onStart, onPartial, onEnd, onError
       onPartial(text);
     }
   };
-  recognizer.onerror = ({ error }) => {
+  recognizer.onerror = ({ error, message }) => {
     if (ended) return;
+    onRecognitionError?.(error, message || '');
     if (error === 'no-speech') {
       finish('');
       return;
@@ -50,11 +54,149 @@ export function bindRecognition(recognizer, { onStart, onPartial, onEnd, onError
     if (error !== 'aborted') onError(errors[error] || 'Speech recognition stopped. Try again or type below.');
     finish(null);
   };
-  recognizer.onend = () => finish(joinSegments(finals));
+  recognizer.onnomatch = () => {
+    if (ended) return;
+    onRecognitionError?.('no-match', 'The browser found no matching transcript.');
+    finish('');
+  };
+  recognizer.onend = () => {
+    finish(joinSegments(finals));
+    onRelease?.();
+  };
 }
 
 function joinSegments(segments) {
   return [...segments].sort(([left], [right]) => left - right).map(([, text]) => text).join(' ');
+}
+
+// Own the native instance until the browser actually releases it.
+export function createRecognitionController(Recognition, callbacks, timers = globalThis) {
+  let active = null;
+
+  function arm(run, seconds, expired) {
+    timers.clearTimeout(run.timer);
+    run.timer = timers.setTimeout(() => {
+      if (active === run) expired();
+    }, seconds * 1000);
+  }
+
+  function release(run) {
+    if (active !== run) return;
+    active = null;
+    timers.clearTimeout(run.timer);
+    const { recognizer } = run;
+    recognizer.onstart = recognizer.onresult = recognizer.onerror = recognizer.onend = recognizer.onnomatch = null;
+    callbacks.onPhase('idle');
+    if (!run.discard) callbacks.onEnd(run.text);
+  }
+
+  function report(error, message, locale) {
+    callbacks.onDiagnostic({ error, browserMessage: message, instanceLocale: locale });
+  }
+
+  function abort(run) {
+    run.discard = true;
+    callbacks.onPhase('stopping');
+    arm(run, 2, () => release(run));
+    try {
+      run.recognizer.abort();
+    } catch {
+      release(run);
+    }
+  }
+
+  function start(locale) {
+    if (active) return false;
+    callbacks.onDiagnostic({
+      requestedLocale: locale, instanceLocale: '', activeLocale: '', raw: '',
+      error: '', browserMessage: '',
+    });
+    callbacks.onPartial('');
+    let recognizer;
+    try {
+      recognizer = new Recognition();
+      recognizer.lang = locale;
+      recognizer.interimResults = true;
+      recognizer.continuous = false;
+      callbacks.onDiagnostic({ instanceLocale: recognizer.lang });
+    } catch (error) {
+      report(error.name, error.message, '');
+      callbacks.onError('Could not configure the microphone. Try again or type below.');
+      return false;
+    }
+    const run = { recognizer, text: null, discard: false };
+    active = run;
+    bindRecognition(recognizer, {
+      onStart: () => {
+        if (active !== run || run.discard) return;
+        timers.clearTimeout(run.timer);
+        callbacks.onDiagnostic({ activeLocale: recognizer.lang });
+        callbacks.onPhase('listening');
+      },
+      onPartial: text => { if (active === run && !run.discard) callbacks.onPartial(text); },
+      onRaw: raw => { if (active === run && !run.discard) callbacks.onDiagnostic({ raw }); },
+      onRecognitionError: (error, message) => {
+        if (active !== run || run.discard) return;
+        report(error, message, recognizer.lang);
+        callbacks.onPhase('stopping');
+        arm(run, 2, () => {
+          callbacks.onError('The browser did not release the microphone. Please try again.');
+          abort(run);
+        });
+      },
+      onError: message => { if (active === run && !run.discard) callbacks.onError(message); },
+      onEnd: text => {
+        if (active !== run || run.discard) return;
+        run.text = text;
+        callbacks.onDiagnostic({ final: text || '' });
+      },
+      onRelease: () => release(run),
+    });
+    callbacks.onPhase('starting');
+    arm(run, 12, () => {
+      report('start-timeout', 'No browser start event was received.', recognizer.lang);
+      callbacks.onError('The microphone did not start. Try again or type below.');
+      abort(run);
+    });
+    try {
+      recognizer.start();
+      return true;
+    } catch (error) {
+      report(error.name, error.message, recognizer.lang);
+      callbacks.onError('Could not start the microphone. Try again or type below.');
+      release(run);
+      return false;
+    }
+  }
+
+  return {
+    start,
+    stop() {
+      if (!active || active.discard) return;
+      const run = active;
+      callbacks.onPhase('stopping');
+      arm(run, 3, () => {
+        report('end-timeout', 'No browser end event was received.', run.recognizer.lang);
+        callbacks.onError('The microphone did not finish. Try again or type below.');
+        abort(run);
+      });
+      try {
+        run.recognizer.stop();
+      } catch (error) {
+        report(error.name, error.message, run.recognizer.lang);
+        callbacks.onError('Could not stop the microphone cleanly. Please try again.');
+        abort(run);
+      }
+    },
+    abort() { if (active && !active.discard) abort(active); },
+    dispose() {
+      if (!active) return;
+      const run = active;
+      abort(run);
+      release(run);
+    },
+    get busy() { return Boolean(active); },
+  };
 }
 
 export function bindReadback(utterance, onComplete, onError) {
@@ -70,22 +212,29 @@ export function bindReadback(utterance, onComplete, onError) {
   return finish;
 }
 
-export function useSpeech({ language, onPartial, onFinal, onEmpty, onError }) {
+export function useSpeech({ language, locale, onPartial, onFinal, onEmpty, onError, onDiagnostic }) {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const supported = Boolean(Recognition && window.isSecureContext);
   const [phase, setPhase] = useState('idle');
-  const input = useRef(null);
   const speaking = useRef(false);
   const generation = useRef(0);
   const speechTimer = useRef(null);
   const callbacks = useRef(null);
-  callbacks.current = { onPartial, onFinal, onEmpty, onError };
+  callbacks.current = { onPartial, onFinal, onEmpty, onError, onDiagnostic };
 
-  const abortInput = useCallback(() => {
-    const recognizer = input.current;
-    input.current = null;
-    recognizer?.abort();
-  }, []);
+  const controller = useMemo(() => createRecognitionController(Recognition, {
+    onPhase: setPhase,
+    onPartial: text => callbacks.current.onPartial(text),
+    onError: message => callbacks.current.onError(message),
+    onDiagnostic: details => callbacks.current.onDiagnostic?.(details),
+    onEnd: text => {
+      if (text) callbacks.current.onFinal(text);
+      else {
+        callbacks.current.onPartial('');
+        if (text === '') callbacks.current.onEmpty();
+      }
+    },
+  }, window), [Recognition]);
 
   const silence = useCallback(() => {
     generation.current += 1;
@@ -96,58 +245,25 @@ export function useSpeech({ language, onPartial, onFinal, onEmpty, onError }) {
   }, []);
 
   const start = useCallback(() => {
-    if (speaking.current || input.current) return;
+    if (speaking.current || controller.busy) return;
     if (!supported) {
+      callbacks.current.onDiagnostic?.({ requestedLocale: locale, error: 'recognition-unavailable' });
       callbacks.current.onError('Speech recognition is unavailable here. Try Chrome on localhost or type below.');
       return;
     }
-    callbacks.current.onPartial('');
     callbacks.current.onError('');
-    const recognizer = new Recognition();
-    input.current = recognizer;
-    recognizer.lang = languages[language].recognition;
-    recognizer.interimResults = true;
-    recognizer.continuous = false;
-    bindRecognition(recognizer, {
-      onStart: () => { if (input.current === recognizer) setPhase('listening'); },
-      onPartial: text => { if (input.current === recognizer) callbacks.current.onPartial(text); },
-      onError: message => { if (input.current === recognizer) callbacks.current.onError(message); },
-      onEnd: text => {
-        if (input.current !== recognizer) return;
-        input.current = null;
-        setPhase('idle');
-        if (text) callbacks.current.onFinal(text);
-        else {
-          callbacks.current.onPartial('');
-          if (text === '') callbacks.current.onEmpty();
-        }
-      },
-    });
+    controller.start(locale);
+  }, [controller, locale, supported]);
 
-    try {
-      setPhase('starting');
-      recognizer.start();
-    } catch {
-      input.current = null;
-      setPhase('idle');
-      callbacks.current.onError('Could not start the microphone. Try again or type below.');
-    }
-  }, [Recognition, language, supported]);
-
-  function stop() {
-    if (input.current) {
-      setPhase('stopping');
-      input.current.stop();
-    }
+  function reset() {
+    controller.abort();
+    silence();
   }
 
   function speak(message, onEnd) {
     const engine = window.speechSynthesis;
     const unavailable = () => callbacks.current.onError('Spoken readback is unavailable. The assistant reply is written below.');
-    if (input.current) {
-      abortInput();
-      setPhase('idle');
-    }
+    if (controller.busy) return;
     silence();
     if (!engine || !window.SpeechSynthesisUtterance) {
       unavailable();
@@ -187,9 +303,9 @@ export function useSpeech({ language, onPartial, onFinal, onEmpty, onError }) {
   }
 
   useEffect(() => () => {
-    abortInput();
+    controller.dispose();
     silence();
-  }, [abortInput, silence]);
+  }, [controller, silence]);
 
-  return { supported, phase, start, stop, speak, silence };
+  return { supported, phase, start, stop: controller.stop, speak, silence, reset };
 }

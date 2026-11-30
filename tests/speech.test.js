@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dateLabel, timeLabel } from '../src/api.js';
-import { bindReadback, bindRecognition, languages } from '../src/speech.js';
+import { bindReadback, bindRecognition, createRecognitionController, languages } from '../src/speech.js';
 
 function recognition(events) {
   const recognizer = {};
@@ -122,4 +122,101 @@ test('English uses en-IN and delivers a finalized English command intact', () =>
   emitText(recognizer, command, true);
   recognizer.onend();
   assert.deepEqual(events.at(-1), ['final', command]);
+});
+
+
+function lifecycle() {
+  const instances = [];
+  const pending = new Map();
+  const submitted = [];
+  const diagnostics = {};
+  let phase = 'idle';
+  const Native = class {
+    constructor() { instances.push(this); }
+    start() { this.localeAtStart = this.lang; }
+    abort() { this.aborted = true; }
+    stop() { this.stopped = true; }
+  };
+  const controller = createRecognitionController(Native, {
+    onPhase: value => { phase = value; },
+    onPartial() {},
+    onError() {},
+    onDiagnostic: value => Object.assign(diagnostics, value),
+    onEnd: value => submitted.push(value),
+  }, {
+    setTimeout(callback) { const id = Symbol(); pending.set(id, callback); return id; },
+    clearTimeout(id) { pending.delete(id); },
+  });
+  return {
+    controller, instances, submitted, diagnostics,
+    currentPhase: () => phase,
+    expire() { const callback = [...pending.values()][0]; assert.ok(callback); callback(); },
+  };
+}
+
+test('locale changes drain the old instance and ignore its late transcript callbacks', () => {
+  const { controller, instances, submitted, diagnostics } = lifecycle();
+  for (const locale of ['hi-IN', 'en-IN', 'en-US', 'en-GB', 'hi-IN']) {
+    assert.equal(controller.start(locale), true);
+    const instance = instances.at(-1);
+    assert.equal(instance.localeAtStart, locale);
+    instance.onstart();
+    assert.equal(diagnostics.activeLocale, locale);
+    const delayedResult = instance.onresult;
+    const delayedEnd = instance.onend;
+    controller.abort();
+    assert.equal(instance.aborted, true);
+    assert.equal(controller.start('en-IN'), false);
+    instance.onend();
+    delayedResult({ results: [Object.assign([{ transcript: 'yes' }], { isFinal: true })] });
+    delayedEnd();
+    assert.equal(instance.onresult, null);
+  }
+  assert.deepEqual(submitted, []);
+});
+
+test('an unsupported en-IN error keeps the microphone reserved until native end', () => {
+  const { controller, instances, submitted, diagnostics, currentPhase } = lifecycle();
+  controller.start('en-IN');
+  const rejected = instances[0];
+  rejected.onerror({ error: 'language-not-supported', message: 'Locale error from browser' });
+  assert.equal(currentPhase(), 'stopping');
+  assert.equal(controller.start('en-US'), false);
+  assert.equal(diagnostics.instanceLocale, 'en-IN');
+  assert.equal(diagnostics.activeLocale, '');
+  assert.equal(diagnostics.error, 'language-not-supported');
+  assert.equal(diagnostics.browserMessage, 'Locale error from browser');
+  rejected.onend();
+
+  controller.start('en-US');
+  const fallback = instances[1];
+  fallback.onstart();
+  emitText(fallback, '  Assign flower arrangement  ', true);
+  assert.equal(diagnostics.raw, '  Assign flower arrangement  ');
+  assert.deepEqual(submitted, [null]);
+  fallback.onend();
+  assert.equal(diagnostics.final, 'Assign flower arrangement');
+  assert.deepEqual(submitted, [null, 'Assign flower arrangement']);
+});
+
+test('a missing native start or stop event releases the microphone without submitting stale audio', () => {
+  const { controller, instances, submitted, diagnostics, expire } = lifecycle();
+  controller.start('en-IN');
+  expire();
+  assert.equal(diagnostics.error, 'start-timeout');
+  assert.equal(instances[0].aborted, true);
+  expire();
+  assert.equal(controller.busy, false);
+
+  controller.start('en-GB');
+  const latest = instances[1];
+  latest.onstart();
+  emitText(latest, 'yes', true);
+  controller.stop();
+  assert.equal(latest.stopped, true);
+  expire();
+  assert.equal(diagnostics.error, 'end-timeout');
+  expire();
+  assert.equal(controller.busy, false);
+  assert.deepEqual(submitted, []);
 });

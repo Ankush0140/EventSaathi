@@ -487,3 +487,23 @@ def test_english_this_evening_overrides_ambiguous_tomorrow_draft(client, reply):
     resolved = turn(client, reply, language="en")
     assert resolved["kind"] == "confirm"
     assert resolved["draft"]["due_at"] == "2026-06-01T19:00:00+05:30"
+
+
+def test_voice_diagnostics_echo_english_intent_and_use_a_new_session(client):
+    original = turn(client, COMMAND, language="hinglish")
+    assert original["kind"] == "confirm"
+    assert "diagnostics" not in original
+    english_session = uuid4().hex
+    command = "Assign flower arrangement to the production team by 7 PM today."
+    result = client.post("/api/conversation", json={
+        "session_id": english_session, "request_id": uuid4().hex,
+        "text": command, "language": "en", "diagnostics": True,
+    })
+    assert result.status_code == 200
+    data = result.json()
+    assert data["kind"] == "confirm"
+    assert data["intent"] == "create"
+    assert data["diagnostics"] == {"received_text": command, "language": "en"}
+    assert data["draft"]["title"] == "flower arrangement"
+    assert turn(client, "yes", session=uuid4().hex, language="en")["kind"] == "info"
+    assert len(dashboard(client)["tasks"]) == 6
