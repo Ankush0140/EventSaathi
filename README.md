@@ -4,13 +4,13 @@
 
 A voice-first event operations desk for **Wispr × Scaler – India Runs on Voice**. EventSaathi helps event planners, vendors, and freelancers coordinate on-ground work for the livelihoods and small business theme.
 
-## Round 3 Phase 2 review
+## Round 3 Phase 3 review
 
-Phase 2 requires local sign-in and event membership. Use the [isolated setup and authentication guide](docs/AUTHENTICATION.md) to start with a fresh or migrated database and create your first manager. The voice assistant and text fallback are available after sign-in. See the [Phase 2 verification report](docs/PHASE2_VERIFICATION.md) for the automated and startup results.
+Sign in to **My Events** to search and open authorized events. Managers can organize event details, teams, invitations and itinerary. The assistant supports authorized event switching and named queries in addition to the existing Hindi, Hinglish and English task workflows. See the [Phase 3 setup, migration and walkthrough](docs/PHASE3.md) and [authentication guide](docs/AUTHENTICATION.md).
 
 ## Docker configuration
 
-Use Docker Engine with Linux containers and the Docker Compose v2 plugin. On Windows, start Docker Desktop in Linux container mode. Make sure host port 3000 is available. The first build needs network access to the public container and package registries. For Phase 2, use the isolated Compose project and manager setup described above. For an already prepared database, start the configured project:
+Use Docker Engine with Linux containers and the Docker Compose v2 plugin. On Windows, start Docker Desktop in Linux container mode. Make sure host port 3000 is available. The first build needs network access to the public container and package registries. For review, use the isolated Compose project and manager setup described above. For an already prepared database, start the configured project:
 
 ```sh
 docker compose up

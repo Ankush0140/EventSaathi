@@ -86,7 +86,7 @@ export function Tasks({ tasks, teams, preview, onView, onAction, manager }) {
               <button type="button" className="plain-action" aria-label={'Delete ' + task.title}
                 onClick={() => onAction('delete', task.id)}>Delete</button>
             </>}
-            {!manager && task.can_complete && <button type="button" className="plain-action"
+            {!manager && onAction && task.can_complete && <button type="button" className="plain-action"
               aria-label={'Complete ' + task.title} onClick={() => onAction('complete', task.id)}>Complete</button>}
           </div>
         </article>;
@@ -112,12 +112,16 @@ export function Teams({ teams, tasks, id }) {
 
 export function Itinerary({ event, items, teams, id }) {
   return <section className="panel info-panel" aria-labelledby={id}>
-    <PanelHeading icon={CalendarDays} title="Event itinerary" description={event ? dateLabel(event.date) + ' · IST' : 'Run of show'} id={id} />
+    <PanelHeading icon={CalendarDays} title="Event itinerary" description={event ? dateLabel(event.date) + (event.end_date && event.end_date !== event.date ? ' – ' + dateLabel(event.end_date) : '') + ' · IST' : 'Run of show'} id={id} />
+    {!items.length && <p>No itinerary activities yet.</p>}
     <ol className="itinerary">{items.map(item => {
       const startsAt = item.starts_at || event.date + 'T' + item.time + ':00+05:30';
-      return <li key={item.time}>
+      return <li key={item.id ?? item.time}>
         <time dateTime={startsAt}>{timeLabel(startsAt)}</time><span className="timeline-dot" />
-        <div><h3>{item.title}</h3><p>{teams[item.team]?.name}</p></div>
+        <div><h3>{item.title}</h3><p>{[teams[item.team]?.name, item.location].filter(Boolean).join(' · ')}</p>
+          {startsAt && event?.date !== event?.end_date && <p>{dateLabel(startsAt)}</p>}
+          {item.ends_at && <p>Ends {timeLabel(item.ends_at)} IST</p>}
+          {item.notes && <p>{item.notes}</p>}</div>
       </li>;
     })}</ol>
   </section>;

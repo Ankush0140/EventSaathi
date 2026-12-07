@@ -143,6 +143,7 @@ class EventAccess:
     user_id: int
     role: str
     team_id: str | None
+    status: str = "active"
 
     @property
     def manager(self):
@@ -150,7 +151,11 @@ class EventAccess:
 
     @property
     def context(self):
-        return f"{self.role}:{self.team_id or ''}"
+        return f"{self.role}:{self.team_id or ''}:{self.status}"
+
+    def require_writable(self):
+        if self.status == "archived":
+            raise HTTPException(409, "This event is archived and read-only.")
 
     def may_complete(self, assigned_team_id, assignee_user_id):
         return self.manager or (assigned_team_id == self.team_id and assignee_user_id in (None, self.user_id))
@@ -158,14 +163,14 @@ class EventAccess:
 
 def event_access(db, event_id, user_id, *, manager=False):
     row = db.execute("""
-        SELECT role, team_id FROM event_memberships
+        SELECT role, team_id, events.status FROM event_memberships JOIN events ON events.id = event_id
         WHERE event_id = ? AND user_id = ? AND revoked_at IS NULL
     """, (event_id, user_id)).fetchone()
     if row is None or (row["role"] == "member" and row["team_id"] is None):
         raise HTTPException(404, "Event not found.")
     if manager and row["role"] != "manager":
         raise HTTPException(403, "Only an event manager can do that.")
-    return EventAccess(event_id, user_id, row["role"], row["team_id"])
+    return EventAccess(event_id, user_id, row["role"], row["team_id"], row["status"])
 
 
 def user_events(db, user_id):

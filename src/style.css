@@ -266,3 +266,40 @@ h1, h2, h3, p { margin: 0; }
 .enrollment-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 12px 0; }
 .enrollment-form label { display: grid; gap: 4px; }
 .enrollment-panel code { overflow-wrap: anywhere; user-select: all; }
+
+.event-home { width: min(1120px, calc(100% - 32px)); margin: 0 auto; padding: 24px 0 48px; }
+.event-home-header, .event-home-title, .event-card-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.event-home-header { padding: 10px 0 18px; border-bottom: 1px solid #e8def5; }
+.event-home-title { margin: 24px 0 14px; }
+.event-home-title h1 { font-size: clamp(1.7rem, 5vw, 2.45rem); font-weight: 750; }
+.event-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 16px; }
+.event-card { padding: 20px; display: grid; align-content: start; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.event-card h2 { font-size: 1.25rem; font-weight: 700; }
+.event-card p { display: flex; align-items: flex-start; gap: 6px; }
+.event-card p svg { flex: 0 0 auto; margin-top: 3px; }
+.event-category, .event-status { text-transform: capitalize; }
+.event-category { color: var(--accent-dark); font-weight: 650; }
+.event-status { border-radius: 6px; background: #f2eafb; padding: 3px 8px; }
+.event-progress { display: grid; grid-template-columns: 1fr auto; gap: 4px; }
+.event-progress progress { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.event-filters, .management-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.event-filters { margin: 16px 0; }
+.event-filters label, .management-form label { display: grid; gap: 5px; font-size: .9rem; font-weight: 600; min-width: 0; }
+.event-filters label:first-child { flex: 1 1 220px; grid-template-columns: auto 1fr; align-items: center; }
+.event-filters label:first-child input { grid-column: 1 / -1; }
+.event-filters input, .event-filters select, .management-form input, .management-form select,
+.management-form textarea, .enrollment-form input {
+  width: 100%; min-width: 0; min-height: 42px; border: 1px solid #dfd3ed; border-radius: 8px;
+  padding: 8px 10px; background: white; font: inherit;
+}
+.management-panel { margin-top: 16px; display: grid; gap: 12px; overflow-wrap: anywhere; }
+.management-panel > .identity-primary { justify-self: start; }
+.management-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.management-form .field-wide, .management-form .management-actions { grid-column: 1 / -1; }
+.management-list:empty { display: none; }
+.management-list li { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 10px 0; border-top: 1px solid #e8def5; }
+.enrollment-panel code { overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  .management-form { grid-template-columns: minmax(0, 1fr); }
+  .management-list li { flex-wrap: wrap; }
+}

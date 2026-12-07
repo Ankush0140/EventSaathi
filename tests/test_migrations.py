@@ -152,7 +152,7 @@ def test_version_and_sequence_advance_for_existing_voice_actions(fresh_store):
 
 def test_multiple_events_enforce_team_ownership_and_activity_scope(fresh_store):
     with fresh_store.connect(write=True) as db:
-        db.execute("INSERT INTO events VALUES (2, 'Second show', 'Hall', 'Pune', '1 day', '2026-12-07', 'Asia/Kolkata')")
+        db.execute("INSERT INTO events (id,name,venue,city,duration,event_date,time_zone) VALUES (2, 'Second show', 'Hall', 'Pune', '1 day', '2026-12-07', 'Asia/Kolkata')")
         db.executemany("INSERT INTO teams (event_id,id,name) VALUES (2,?,?)",
                        [("production", "Production"), ("remote-only", "Remote only")])
         db.executemany("INSERT INTO users (id, username, display_name, password_hash) VALUES (?,?,?,?)",
@@ -173,7 +173,7 @@ def test_multiple_events_enforce_team_ownership_and_activity_scope(fresh_store):
             (insert_task, (22, 1, "production", 2, STAMP, STAMP)),
             (insert_task, (22, 1, "production", 3, STAMP, STAMP)),
             (membership, (1, 2, "remote-only")),
-            ("INSERT INTO itinerary_items VALUES (2, 1, 'Wrong event team', ?, 'technical')", (STAMP,)),
+            ("INSERT INTO itinerary_items (event_id,position,title,starts_at,team_id) VALUES (2, 1, 'Wrong event team', ?, 'technical')", (STAMP,)),
             ("INSERT INTO team_aliases VALUES (2, 'technical', 'Tech', 'tech')", ()),
             ("INSERT INTO team_aliases VALUES (1, 'technical', 'Production', 'production')", ()),
             ("INSERT INTO auth_sessions VALUES (?,99,?,?,NULL)", ("0" * 64, STAMP, STAMP)),

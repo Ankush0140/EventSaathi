@@ -5,6 +5,8 @@ import {
 } from 'lucide-react';
 import { eventRequest, example } from './api';
 import { AccountGate, EnrollmentCode } from './Auth';
+import { MyEvents } from './MyEvents';
+import { ItineraryManagement, TeamManagement } from './Management';
 import { Assistant } from './Assistant';
 import { Activity, Hero, Itinerary, Stats, Tasks, Teams } from './Dashboard';
 import './style.css';
@@ -48,11 +50,13 @@ function getSection(sections) {
   return sections.some(item => item.id === section) ? section : 'overview';
 }
 
-function Workspace({ session, event, changeEvent, expire, logout, error }) {
+function Workspace({ session, event, changeEvent, expire, logout, error, voiceNotice }) {
   const manager = event.role === 'manager';
   const sections = manager ? navigation : navigation.filter(item => item.id !== 'teams');
   const [section, setSection] = useState(() => getSection(sections));
   const [data, setData] = useState(null);
+  const [switchError, setSwitchError] = useState('');
+  const [switching, setSwitching] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [help, setHelp] = useState(false);
   const [taskAction, setTaskAction] = useState(null);
@@ -100,6 +104,19 @@ function Workspace({ session, event, changeEvent, expire, logout, error }) {
     if (section !== 'overview') navigate('overview');
   }
 
+  const writable = Boolean(data && data.event.status !== 'archived');
+  async function selectEvent(id) {
+    setSwitching(true);
+    setSwitchError('');
+    try {
+      await changeEvent(id);
+    } catch (error) {
+      setSwitchError(error.message);
+    } finally {
+      setSwitching(false);
+    }
+  }
+
   const tasks = data?.tasks || [];
   const teams = data?.teams || [];
   const teamMap = Object.fromEntries(teams.map(team => [team.id, team]));
@@ -118,17 +135,19 @@ function Workspace({ session, event, changeEvent, expire, logout, error }) {
         </div>
       </header>
       <div className="account-strip">
-        <label>Event <select value={event.id} onChange={item => changeEvent(Number(item.target.value))}>
+        <button type="button" className="plain-action" onClick={() => changeEvent(null)}>My Events</button>
+        <label>Event <select disabled={switching} value={event.id} onChange={item => selectEvent(Number(item.target.value))}>
           {session.events.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
         </select></label>
         <span><strong>{session.user.display_name}</strong> · {manager ? 'Manager' : 'Team member'}</span>
         <button type="button" className="plain-action" onClick={logout}>Sign out</button>
-        {error && <span role="alert">{error}</span>}
+        {(error || switchError) && <span role="alert">{error || switchError}</span>}
       </div>
       <main className="content">
+        {data?.event.status === 'archived' && <p className="notice" role="status">This event is archived. Tasks and itinerary are available for viewing.</p>}
         {help && <section className="panel help-panel" aria-label="Command help">
-          <div><h2>Voice commands</h2>{manager && <p>{example}</p>}
-            <p>“Show today’s pending tasks” or “Aaj ka schedule batao”.</p><p>“Mark sound check on main stage as completed.”</p><p>Reply “yes” or “haan” to confirm, or “cancel” to discard.</p></div>
+          <div><h2>Voice commands</h2>{manager && writable && <p>{example}</p>}
+            <p>“Show today’s pending tasks” or “Aaj ka schedule batao”.</p><p>“Switch to [event name]” or “[event name] ke pending tasks batao”.</p><p>“Mark sound check on main stage as completed.”</p><p>Reply “yes” or “haan” to confirm, or “cancel” to discard.</p></div>
           <button className="icon-button" type="button" onClick={() => setHelp(false)} aria-label="Close command help"><X size={19} /></button>
         </section>}
         {loadError && <div className="notice load-notice" role="alert">Could not load the dashboard.
@@ -139,8 +158,8 @@ function Workspace({ session, event, changeEvent, expire, logout, error }) {
           <Hero event={data?.event} />
           <Stats tasks={tasks} />
           <div className="workspace-grid">
-            <Assistant taskAction={taskAction} request={request} onUpdate={snapshot => snapshot ? updateDashboard(snapshot) : refresh()} />
-            <Tasks tasks={tasks} teams={teamMap} manager={manager} onAction={requestTaskAction} preview onView={() => navigate('tasks')} />
+            <Assistant taskAction={taskAction} request={request} onSwitch={changeEvent} voiceNotice={voiceNotice} onUpdate={snapshot => snapshot ? updateDashboard(snapshot) : refresh()} />
+            <Tasks tasks={tasks} teams={teamMap} manager={manager && writable} onAction={writable ? requestTaskAction : undefined} preview onView={() => navigate('tasks')} />
           </div>
           <div className="overview-secondary">
             {manager && <Teams teams={teams} tasks={tasks} id="overview-teams" />}
@@ -148,12 +167,15 @@ function Workspace({ session, event, changeEvent, expire, logout, error }) {
           </div>
           <Activity items={data?.activity || []} teams={teamMap} />
         </div>
-        {section === 'tasks' && <Tasks tasks={tasks} teams={teamMap} manager={manager} onAction={requestTaskAction} />}
+        {section === 'tasks' && <Tasks tasks={tasks} teams={teamMap} manager={manager && writable} onAction={writable ? requestTaskAction : undefined} />}
         {manager && section === 'teams' && <>
           <Teams teams={teams} tasks={tasks} id="teams-heading" />
-          <EnrollmentCode teams={teams} request={request} />
+          {writable && <><TeamManagement request={request} refresh={refresh} /><EnrollmentCode teams={teams} request={request} /></>}
         </>}
-        {section === 'itinerary' && <Itinerary {...itinerary} id="itinerary-heading" />}
+        {section === 'itinerary' && <>
+          <Itinerary {...itinerary} id="itinerary-heading" />
+          {manager && writable && <ItineraryManagement request={request} refresh={refresh} {...itinerary} />}
+        </>}
         <footer className="content-footer">Wispr × Scaler · India Runs on Voice</footer>
       </main>
     </div>
@@ -161,5 +183,5 @@ function Workspace({ session, event, changeEvent, expire, logout, error }) {
 }
 
 createRoot(document.getElementById('root')).render(<AccountGate>
-  {props => <Workspace key={props.session.user.id + ':' + props.event.id} {...props} />}
+  {props => props.event ? <Workspace key={props.session.user.id + ':' + props.event.id} {...props} /> : <MyEvents {...props} />}
 </AccountGate>);

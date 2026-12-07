@@ -54,13 +54,13 @@ function VoiceDiagnostics({ locale, phase, capture, delivery }) {
   </details>;
 }
 
-export function Assistant({ onUpdate, taskAction, request: eventApi }) {
-  const [speechChoice, setSpeechChoice] = useState('hinglish');
+export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, voiceNotice }) {
+  const [speechChoice, setSpeechChoice] = useState(voiceNotice?.speechChoice || 'hinglish');
   const { mode: language, locale } = speechChoices[speechChoice];
   const debugVoice = new URLSearchParams(window.location.search).get('voiceDebug') === '1';
   const [capture, setCapture] = useState({});
   const [delivery, setDelivery] = useState({});
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(Boolean(voiceNotice?.muted));
   const [transcript, setTranscript] = useState('');
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState(null);
@@ -97,6 +97,12 @@ export function Assistant({ onUpdate, taskAction, request: eventApi }) {
       sender.current?.abort();
     };
   }, []);
+  useEffect(() => {
+    if (!voiceNotice) return;
+    setMessages(previous => [...previous, { ...voiceNotice, role: 'assistant' }]);
+    setDraft(null);
+    if (!voiceNotice.muted) voice.speak(voiceNotice.spoken || voiceNotice.message);
+  }, [voiceNotice]);
   const recording = ['starting', 'listening', 'stopping'].includes(voice.phase);
   const speaking = voice.phase === 'speaking';
   const inputDisabled = recording || speaking || busy || Boolean(retry);
@@ -146,8 +152,10 @@ export function Assistant({ onUpdate, taskAction, request: eventApi }) {
     } finally {
       window.clearTimeout(timeout);
       sender.current = null;
-      locked.current = false;
-      if (mounted.current) setBusy(false);
+      if (!answer?.switch_event_id || !onSwitch) {
+        locked.current = false;
+        if (mounted.current) setBusy(false);
+      }
     }
     if (!mounted.current) return;
 
@@ -156,7 +164,19 @@ export function Assistant({ onUpdate, taskAction, request: eventApi }) {
       language: answer.diagnostics?.language, intent: answer.intent,
     }));
     setRetry(null);
-    setDraft(answer.draft);
+    if (answer.switch_event_id && onSwitch) {
+      try {
+        await onSwitch(answer.switch_event_id, { ...answer, speechChoice, muted });
+        return;
+      } catch (error) {
+        if (mounted.current) setStatus(error.message);
+        return;
+      } finally {
+        locked.current = false;
+        if (mounted.current) setBusy(false);
+      }
+    }
+    if (!answer.keep_draft) setDraft(answer.draft);
     setMessages(previous => [...previous, { role: 'assistant', message: answer.message, spoken: answer.spoken, kind: answer.kind }]);
     if (['created', 'completed', 'edited', 'deleted'].includes(answer.kind)) onUpdate(answer.dashboard);
     const needsReply = ['confirm', 'clarify', 'unknown'].includes(answer.kind);

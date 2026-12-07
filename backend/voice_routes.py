@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .auth import digest, event_access
 from .conversation import MUTATIONS, VoiceContext, process_turn
 from .event import LEGACY_EVENT_ID
+from .event_voice import handle_event_reference
 from .intent import classify
 
 DRAFT_TTL = 15 * 60
@@ -78,6 +79,14 @@ def voice_routes(store, auth, clock):
         with store.connect(write=True) as db:
             user, session_hash = auth.identify(db, request, now, write=True)
             access = event_access(db, event_id, user["id"])
+            selected = db.execute("SELECT event_id FROM selected_events WHERE auth_session=?", (session_hash,)).fetchone()
+            if selected and selected["event_id"] != event_id:
+                raise HTTPException(409, "The selected event changed. Open the event again before sending a command.")
+            special = handle_event_reference(db, store, turn, user, session_hash, now)
+            if special is not None:
+                if turn.diagnostics:
+                    special["diagnostics"] = {"received_text": turn.text, "language": turn.language}
+                return special
             scope = (event_id, user["id"], session_hash, turn.session_id)
             db.execute("DELETE FROM scoped_conversations WHERE expires_at <= ?", (instant,))
             db.execute("DELETE FROM scoped_receipts WHERE expires_at <= ?", (instant,))

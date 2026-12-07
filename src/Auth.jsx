@@ -60,6 +60,7 @@ export function AccountGate({ children }) {
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [eventId, setEventId] = useState(null);
+  const [voiceNotice, setVoiceNotice] = useState(null);
   const currentSession = useRef(session);
   currentSession.current = session;
 
@@ -101,6 +102,7 @@ export function AccountGate({ children }) {
     }
     if (currentSession.current?.csrf_token !== session.csrf_token) return;
     setExpired(false);
+    setVoiceNotice(null);
     setError('');
     setEventId(null);
     setSession(null);
@@ -118,17 +120,39 @@ export function AccountGate({ children }) {
     setSession(value);
     setExpired(false);
   }} />;
-  const event = session.events.find(item => item.id === eventId) || session.events[0];
-  if (!event) return <IdentityPanel title="No event access">
-    <p>{session.user.display_name}, ask an event manager for access.</p>
-    {error && <p role="alert">{error}</p>}
-    <button className="plain-action" type="button" onClick={logout}>Sign out</button>
-  </IdentityPanel>;
-  return children({ session, event, changeEvent: setEventId, expire, logout, error });
+  async function accountRequest(path, method = 'GET', body, signal) {
+    try {
+      const result = await api(path, method === 'GET' ? { signal } : jsonOptions(method, body, session.csrf_token, signal));
+      if (path === 'auth/redeem-invitation' && currentSession.current?.csrf_token === session.csrf_token) setSession(result);
+      return result;
+    } catch (error) {
+      if (error.status === 401) expire();
+      throw error;
+    }
+  }
+
+  async function changeEvent(id, notice = null) {
+    if (id !== null) {
+      if (!notice) await accountRequest('events/' + id + '/select', 'POST');
+      const current = await accountRequest('auth/session');
+      if (currentSession.current?.csrf_token !== current.csrf_token) return;
+      if (!current.events.some(item => item.id === id)) throw new Error('You no longer have access to that event.');
+      setSession(current);
+      window.history.replaceState(null, '', '#overview');
+    }
+    setError('');
+    setVoiceNotice(notice);
+    setEventId(id);
+    window.scrollTo({ top: 0 });
+  }
+
+  const event = session.events.find(item => item.id === eventId);
+  return children({ session, event, changeEvent, voiceNotice, accountRequest, expire, logout, error });
 }
 
 export function EnrollmentCode({ teams, request }) {
   const [teamId, setTeamId] = useState('');
+  const [username, setUsername] = useState('');
   const [code, setCode] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -139,7 +163,8 @@ export function EnrollmentCode({ teams, request }) {
     setCode(null);
     setBusy(true);
     try {
-      const result = await request('enrollment-codes', 'POST', { team_id: teamId });
+      const target = username.trim();
+      const result = await request('enrollment-codes', 'POST', { team_id: teamId, ...(target ? { target_username: target } : {}) });
       setCode(result.code);
     } catch (error) {
       setError(error.message);
@@ -149,7 +174,8 @@ export function EnrollmentCode({ teams, request }) {
   }
 
   return <section className="panel info-panel enrollment-panel">
-    <h2>Enroll a team member</h2>
+    <h2>Invite a team member</h2>
+    <p>Enter a username for an existing account. Leave it blank for a new account.</p>
     <form className="enrollment-form" onSubmit={generate}>
       <label>Team <select value={teamId} onChange={event => {
         setTeamId(event.target.value);
@@ -158,6 +184,10 @@ export function EnrollmentCode({ teams, request }) {
         <option value="">Select a team</option>
         {teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
       </select></label>
+      <label>Existing username (optional)<input value={username} maxLength={40} autoComplete="off" autoCapitalize="none" spellCheck="false" onChange={event => {
+        setUsername(event.target.value);
+        setCode(null);
+      }} /></label>
       <button className="identity-primary" disabled={busy || !teamId} type="submit">Generate code</button>
     </form>
     {error && <p role="alert">{error}</p>}

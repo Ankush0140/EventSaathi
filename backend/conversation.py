@@ -224,6 +224,7 @@ def duplicate(db, event_id, draft):
 
 
 def apply_confirmation(db, turn, draft, now):
+    turn.access.require_writable()
     title = draft["title"]
     operation = draft["operation"]
     moment = now.isoformat()
@@ -287,6 +288,8 @@ def process_turn(db, turn, now, draft, instruction):
     if draft and "phase" not in draft:
         draft = None
     intent = instruction.intent
+    if intent in {Intent.CREATE, Intent.EDIT, Intent.DELETE, Intent.COMPLETE}:
+        turn.access.require_writable()
     if intent in {Intent.CREATE, Intent.EDIT, Intent.DELETE} and not turn.access.manager:
         raise HTTPException(403, "Only an event manager can create, edit or delete tasks.")
 

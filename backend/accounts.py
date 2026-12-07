@@ -24,6 +24,11 @@ class Enrollment(SignIn):
     code: SecretStr = Field(min_length=43, max_length=43)
 
 
+class Redemption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: SecretStr = Field(min_length=43, max_length=43)
+
+
 def session_view(db, user, csrf, expires_at, now):
     return {"user": {key: user[key] for key in ("id", "username", "display_name")},
             "events": user_events(db, user["id"]), "csrf_token": csrf, "expires_at": expires_at,
@@ -92,14 +97,16 @@ def account_routes(store, auth, clock):
         auth.clear_cookie(response, "session")
         return {"ok": True}
 
-    def available_code(db, code_hash, now):
+    def available_code(db, code_hash, now, username=None):
         row = db.execute("""
             SELECT code.event_id, code.team_id FROM enrollment_codes AS code
             JOIN event_memberships AS issuer ON issuer.event_id = code.event_id AND issuer.user_id = code.issued_by
             JOIN users ON users.id = issuer.user_id
+            JOIN events ON events.id = code.event_id
             WHERE code_hash = ? AND consumed_at IS NULL AND expires_at > ?
+              AND code.target_username IS ? AND events.status <> 'archived'
               AND issuer.role = 'manager' AND issuer.revoked_at IS NULL AND users.disabled_at IS NULL
-        """, (code_hash, int(now.timestamp()))).fetchone()
+        """, (code_hash, int(now.timestamp()), username)).fetchone()
         if row is None:
             raise HTTPException(400, "Enrollment code is invalid, expired or already used.")
         return row
@@ -134,5 +141,26 @@ def account_routes(store, auth, clock):
             db.execute("UPDATE enrollment_codes SET consumed_at = ? WHERE code_hash = ?",
                        (int(now.timestamp()), code_hash))
             return start_session(db, response, request, {"id": user_id, "username": name, "display_name": label}, now)
+
+    @router.post("/redeem-invitation")
+    def redeem(payload: Redemption, request: Request):
+        now = clock()
+        with store.connect() as db:
+            auth.identify(db, request, now, write=True)
+        reserve_attempt(store, request, now, "invitation")
+        code_hash = digest(payload.code.get_secret_value())
+        with store.connect(write=True) as db:
+            now = clock()
+            user, _ = auth.identify(db, request, now, write=True)
+            code = available_code(db, code_hash, now, user["username"])
+            result = db.execute("""
+                INSERT INTO event_memberships (event_id,user_id,role,team_id) VALUES (?,?,'member',?)
+                ON CONFLICT(event_id,user_id) DO NOTHING
+            """, (code["event_id"], user["id"], code["team_id"]))
+            if not result.rowcount:
+                raise HTTPException(409, "This account already has a membership for this event.")
+            db.execute("UPDATE enrollment_codes SET consumed_at=? WHERE code_hash=?", (int(now.timestamp()),code_hash))
+            token = request.cookies[auth.cookie("session")]
+            return session_view(db, user, csrf_for(token), user["expires_at"], now)
 
     return router

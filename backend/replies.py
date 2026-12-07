@@ -40,8 +40,10 @@ def listed(draft, headline, rows, labels, speech_labels):
 def read_query(db, turn, instruction, now, draft):
     intent = instruction.intent
     if intent == Intent.ITINERARY:
-        day, itinerary = Store.read_itinerary(db, turn.access.event_id)
-        rows = itinerary if day == now.date().isoformat() else []
+        _, itinerary = Store.read_itinerary(db, turn.access.event_id,
+                                            team_id=None if turn.access.manager else turn.access.team_id)
+        rows = [row for row in itinerary
+                if datetime.fromisoformat(row["starts_at"]).astimezone(IST).date() == now.astimezone(IST).date()]
         headline = choose(
             turn,
             f"Today’s itinerary has {len(rows)} items." if rows else "There are no itinerary items scheduled for today.",

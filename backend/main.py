@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from .accounts import account_routes
 from .auth import AuthConfig, dummy_hash
 from .event import IST
+from .event_management import event_management_routes
 from .event_routes import event_routes
 from .store import Store
 from .voice_routes import voice_routes
@@ -36,6 +37,7 @@ def create_app(db_path=None, clock=None, static_directory=None, *, auth_mode=Non
     app.middleware("http")(auth.enforce)
     app.include_router(account_routes(store, auth, current_time))
     app.include_router(event_routes(store, auth, current_time))
+    app.include_router(event_management_routes(store, auth, current_time))
     app.include_router(voice_routes(store, auth, current_time))
 
     @app.exception_handler(RequestValidationError)

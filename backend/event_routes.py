@@ -1,14 +1,12 @@
 """Event management and team enrollment for authorised managers."""
 
-from datetime import date
 import sqlite3
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from .auth import digest, event_access, new_token, timestamp
-from .event import IST
+from .auth import digest, event_access, new_token, timestamp, username_key
 from .parser import clean
 from .store import Store
 
@@ -16,18 +14,16 @@ NAME = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 TEAM_ID = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
 ALIAS = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 INVITE_MINUTES = 30
-
-
-class EventDetails(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    name: NAME
-    venue: NAME
-    city: NAME
-    duration: NAME
-    event_date: date
-
-    def columns(self):
-        return (self.name, self.venue, self.city, self.duration, self.event_date.isoformat())
+STARTER_TEAMS = {
+    "production": ("Production", "प्रोडक्शन", "production team", "प्रोडक्शन टीम"),
+    "decor": ("Decor", "सजावट", "decoration team", "decor team", "डेकोर टीम"),
+    "logistics": ("Logistics", "लॉजिस्टिक्स", "logistics team", "लॉजिस्टिक्स टीम"),
+    "hospitality": ("Hospitality", "आतिथ्य", "hospitality team", "हॉस्पिटैलिटी टीम"),
+    "entertainment": ("Entertainment", "मनोरंजन", "entertainment team", "मनोरंजन टीम"),
+    "photography": ("Photography", "फोटोग्राफी", "photography team", "फोटोग्राफी टीम"),
+    "operations": ("Operations", "संचालन", "operations team", "ऑपरेशन्स टीम"),
+    "security": ("Security", "सुरक्षा", "security team", "सिक्योरिटी टीम"),
+}
 
 
 class TeamDetails(BaseModel):
@@ -49,6 +45,7 @@ class MembershipDetails(BaseModel):
 class EnrollmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     team_id: TEAM_ID
+    target_username: str | None = Field(default=None, max_length=40)
 
 
 class TaskAssignment(BaseModel):
@@ -68,31 +65,39 @@ def event_routes(store, auth, clock):
 
     def access(db, request, event_id, now, *, manager=False, write=False):
         user, _ = auth.identify(db, request, now, write=write)
-        return event_access(db, event_id, user["id"], manager=manager)
+        scope = event_access(db, event_id, user["id"], manager=manager)
+        if write:
+            scope.require_writable()
+        return scope
 
-    @router.post("", status_code=201)
-    def create_event(details: EventDetails, request: Request):
-        now = clock()
-        with store.connect(write=True) as db:
-            user, _ = auth.identify(db, request, now, write=True)
-            if not db.execute("""
-                SELECT 1 FROM event_memberships WHERE user_id = ? AND role = 'manager' AND revoked_at IS NULL
-            """, (user["id"],)).fetchone():
-                raise HTTPException(403, "Only managers can create events.")
-            event_id = db.execute("""
-                INSERT INTO events (name, venue, city, duration, event_date, time_zone) VALUES (?, ?, ?, ?, ?, ?)
-            """, (*details.columns(), IST.key)).lastrowid
-            db.execute("INSERT INTO event_memberships (event_id, user_id, role) VALUES (?, ?, 'manager')",
-                       (event_id, user["id"]))
-        return {"id": event_id}
+    @router.get("/{event_id}/teams")
+    def list_teams(event_id: int, request: Request):
+        with store.connect() as db:
+            db.execute("BEGIN")
+            access(db, request, event_id, clock(), manager=True)
+            catalog = Store.team_catalog(db, event_id)
+            return [{**dict(row), "aliases": catalog[row["id"]]["aliases"]} for row in db.execute("""
+                SELECT id,name,hindi_name,lead,role FROM teams WHERE event_id=? ORDER BY name,id
+            """, (event_id,))]
 
-    @router.put("/{event_id}/details")
-    def update_event(event_id: int, details: EventDetails, request: Request):
+    @router.post("/{event_id}/team-templates")
+    def import_templates(event_id: int, request: Request):
+        created = []
         with store.connect(write=True) as db:
             access(db, request, event_id, clock(), manager=True, write=True)
-            db.execute("UPDATE events SET name=?, venue=?, city=?, duration=?, event_date=? WHERE id=?",
-                       (*details.columns(), event_id))
-        return {"id": event_id}
+            for key, (name,hindi,*aliases) in STARTER_TEAMS.items():
+                changed = db.execute("""
+                    INSERT INTO teams(event_id,id,name,hindi_name) VALUES (?,?,?,?)
+                    ON CONFLICT DO NOTHING
+                """, (event_id,key,name,hindi))
+                if changed.rowcount:
+                    created.append(key)
+                    entries = {clean(value).casefold(): clean(value) for value in (key,name,hindi,*aliases)}
+                    db.executemany("""
+                        INSERT INTO team_aliases(event_id,team_id,alias,alias_key) VALUES (?,?,?,?)
+                        ON CONFLICT(event_id,alias_key) DO NOTHING
+                    """, ((event_id,key,alias,alias_key) for alias_key,alias in entries.items()))
+        return {"created": created}
 
     @router.put("/{event_id}/teams/{team_id}")
     def save_team(event_id: int, team_id: TEAM_ID, team: TeamDetails, request: Request):
@@ -163,15 +168,19 @@ def event_routes(store, auth, clock):
         now = clock()
         instant = int(now.timestamp())
         expires = instant + INVITE_MINUTES * 60
+        try:
+            target = username_key(payload.target_username) if payload.target_username is not None else None
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
         with store.connect(write=True) as db:
             actor = access(db, request, event_id, now, manager=True, write=True)
             require_team(db, event_id, payload.team_id)
             db.execute("DELETE FROM enrollment_codes WHERE expires_at <= ?", (instant,))
             code = new_token()
             db.execute("""
-                INSERT INTO enrollment_codes (code_hash, event_id, team_id, issued_by, expires_at)
-                VALUES (?, ?, ?, ?, ?)
-            """, (digest(code), event_id, payload.team_id, actor.user_id, expires))
+                INSERT INTO enrollment_codes (code_hash, event_id, team_id, issued_by, expires_at, target_username)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (digest(code), event_id, payload.team_id, actor.user_id, expires, target))
         return {"code": code, "expires_in": INVITE_MINUTES * 60}
 
     @router.get("/{event_id}/tasks")

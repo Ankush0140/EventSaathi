@@ -334,7 +334,7 @@ def test_phase_one_must_be_migrated_through_a_copy(tmp_path):
         Store(source).initialize(NOW)
     destination = create_migrated_copy(source, tmp_path / "phase2.sqlite3", now=NOW)
     with closing(sqlite3.connect(destination)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 6

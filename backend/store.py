@@ -42,7 +42,8 @@ class Store:
     @staticmethod
     def read_dashboard(db, event_id=LEGACY_EVENT_ID, *, team_id=None, user_id=None):
         event = db.execute("""
-            SELECT name, venue, city, duration, event_date AS date, time_zone
+            SELECT name, venue, city, duration, event_date AS date, time_zone, status, category, description,
+                   COALESCE(end_date, event_date) AS end_date
             FROM events WHERE id = ?
         """, (event_id,)).fetchone()
         tasks = Store.read_tasks(db, event_id, team_id=team_id, completion_user_id=user_id)
@@ -55,7 +56,7 @@ class Store:
               AND activity.action IN ('created', 'completed')
             ORDER BY activity.occurred_at DESC, activity.id DESC LIMIT 8
         """, (event_id, team_id, team_id))]
-        _, itinerary = Store.read_itinerary(db, event_id)
+        _, itinerary = Store.read_itinerary(db, event_id, team_id=team_id)
         teams = [dict(row) for row in db.execute("""
             SELECT id, name, lead, role FROM teams WHERE event_id = ? ORDER BY rowid
         """, (event_id,))]
@@ -88,13 +89,14 @@ class Store:
         return teams
 
     @staticmethod
-    def read_itinerary(db, event_id=LEGACY_EVENT_ID):
+    def read_itinerary(db, event_id=LEGACY_EVENT_ID, *, team_id=None):
         day = db.execute("SELECT event_date FROM events WHERE id = ?", (event_id,)).fetchone()[0]
         itinerary = []
         for row in db.execute("""
-            SELECT starts_at, title, team_id AS team
-            FROM itinerary_items WHERE event_id = ? ORDER BY position
-        """, (event_id,)):
+            SELECT position AS id, starts_at, ends_at, title, location, notes, team_id AS team
+            FROM itinerary_items WHERE event_id = ? AND removed_at IS NULL
+              AND (? IS NULL OR team_id = ?) ORDER BY starts_at, position
+        """, (event_id, team_id, team_id)):
             start = datetime.fromisoformat(row["starts_at"])
             itinerary.append({"time": start.strftime("%H:%M"), **dict(row)})
         return day, itinerary
