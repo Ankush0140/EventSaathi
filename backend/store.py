@@ -1,39 +1,10 @@
 import sqlite3
-from contextlib import contextmanager
-from datetime import date
+from contextlib import closing, contextmanager
+from datetime import datetime
 from pathlib import Path
 
-from .event import EVENT, IST, ITINERARY, TEAMS, demo_time, seed
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS tasks (
-    id INTEGER PRIMARY KEY,
-    title TEXT NOT NULL,
-    team TEXT NOT NULL,
-    due_at TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('open', 'completed')),
-    created_at TEXT NOT NULL,
-    completed_at TEXT,
-    deleted_at TEXT
-);
-CREATE TABLE IF NOT EXISTS activity (
-    id INTEGER PRIMARY KEY,
-    task_id INTEGER NOT NULL REFERENCES tasks(id),
-    action TEXT NOT NULL CHECK (action IN ('created', 'completed')),
-    occurred_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS conversations (
-    session_id TEXT PRIMARY KEY,
-    draft TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS receipts (
-    session_id TEXT NOT NULL,
-    request_id TEXT NOT NULL,
-    response TEXT NOT NULL,
-    PRIMARY KEY (session_id, request_id)
-);
-"""
+from .event import LEGACY_EVENT_ID
+from .migrations import migrate, migration_state
 
 
 class Store:
@@ -54,15 +25,14 @@ class Store:
             db.close()
 
     def initialize(self, now):
+        if self.path.exists():
+            uri = self.path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                migration_state(db, allow_legacy=False)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
+            migrate(db, now)
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(SCHEMA)
-        with self.connect(write=True) as db:
-            columns = {column["name"] for column in db.execute("PRAGMA table_info(tasks)")}
-            if "deleted_at" not in columns:
-                db.execute("ALTER TABLE tasks ADD COLUMN deleted_at TEXT")
-            seed(db, now)
 
     def dashboard(self):
         with self.connect() as db:
@@ -71,31 +41,51 @@ class Store:
 
     @staticmethod
     def read_dashboard(db):
+        event = db.execute("""
+            SELECT name, venue, city, duration, event_date AS date, time_zone
+            FROM events WHERE id = ?
+        """, (LEGACY_EVENT_ID,)).fetchone()
         tasks = Store.read_tasks(db)
         activity = [dict(row) for row in db.execute("""
-            SELECT activity.id, activity.action, activity.occurred_at, tasks.title, tasks.team
-            FROM activity JOIN tasks ON tasks.id = activity.task_id
-            WHERE tasks.deleted_at IS NULL
+            SELECT activity.id, activity.action, activity.occurred_at, tasks.title,
+                   tasks.assigned_team_id AS team
+            FROM activity JOIN tasks ON tasks.event_id = activity.event_id AND tasks.id = activity.task_id
+            WHERE activity.event_id = ? AND tasks.deleted_at IS NULL
+              AND activity.action IN ('created', 'completed')
             ORDER BY activity.occurred_at DESC, activity.id DESC LIMIT 8
-        """)]
-        day, itinerary = Store.read_itinerary(db)
-        teams = [{key: value for key, value in team.items() if key not in {"aliases", "hindi"}} for team in TEAMS]
-        return {"event": {**EVENT, "date": day, "time_zone": IST.key}, "teams": teams, "itinerary": itinerary,
-                "tasks": tasks, "activity": activity}
+        """, (LEGACY_EVENT_ID,))]
+        _, itinerary = Store.read_itinerary(db)
+        teams = [dict(row) for row in db.execute("""
+            SELECT id, name, lead, role FROM teams WHERE event_id = ? ORDER BY rowid
+        """, (LEGACY_EVENT_ID,))]
+        return {"event": dict(event), "teams": teams, "itinerary": itinerary, "tasks": tasks, "activity": activity}
 
     @staticmethod
-    def read_tasks(db):
-        return [dict(row) for row in db.execute("""
-            SELECT id, title, team, due_at, status, created_at, completed_at
-            FROM tasks WHERE deleted_at IS NULL ORDER BY status DESC, due_at, id
-        """)]
+    def read_tasks(db, *, include_version=False):
+        version = ", version" if include_version else ""
+        return [dict(row) for row in db.execute(f"""
+            SELECT id, title, assigned_team_id AS team, due_at, status, created_at, completed_at{version}
+            FROM tasks WHERE event_id = ? AND deleted_at IS NULL ORDER BY status DESC, due_at, id
+        """, (LEGACY_EVENT_ID,))]
 
     @staticmethod
     def read_itinerary(db):
-        day = db.execute("SELECT value FROM metadata WHERE key = 'seed_date'").fetchone()[0]
-        event_date = date.fromisoformat(day)
+        day = db.execute("SELECT event_date FROM events WHERE id = ?", (LEGACY_EVENT_ID,)).fetchone()[0]
         itinerary = []
-        for item in ITINERARY:
-            hour, minute = map(int, item["time"].split(":"))
-            itinerary.append({**item, "starts_at": demo_time(event_date, hour, minute).isoformat()})
+        for row in db.execute("""
+            SELECT starts_at, title, team_id AS team
+            FROM itinerary_items WHERE event_id = ? ORDER BY position
+        """, (LEGACY_EVENT_ID,)):
+            start = datetime.fromisoformat(row["starts_at"])
+            itinerary.append({"time": start.strftime("%H:%M"), **dict(row)})
         return day, itinerary
+
+    @staticmethod
+    def record_activity(db, event_id, task_id, action, occurred_at, *, actor_user_id=None):
+        if not db.in_transaction:
+            raise ValueError("Activity must be recorded with the task write.")
+        db.execute("""
+            INSERT INTO activity (event_id, sequence, task_id, actor_user_id, action, occurred_at)
+            SELECT ?, COALESCE(MAX(sequence), 0) + 1, ?, ?, ?, ?
+            FROM activity WHERE event_id = ?
+        """, (event_id, task_id, actor_user_id, action, occurred_at, event_id))

@@ -100,6 +100,10 @@ Backend tests use temporary SQLite databases and cover multilingual creation and
 - The parser handles the commands in this README using local rules. Open-ended requests and unrecognized phrasing may need to be rephrased or entered through the transcript box.
 - The release is a single-workspace demo with fictional seed data, a fixed team directory, and no sign-in or multi-tenant access control. The sample itinerary is seeded for the first startup date. Today’s queries follow the current date in Kolkata.
 
+## Round 3 Phase 1 database
+
+Start Phase 1 against a fresh database or an explicitly migrated copy. The app refuses to migrate a Round 2 database in place. See the [schema and copy-first migration guide](docs/DATABASE.md) and [migration verification report](docs/MIGRATION_VERIFICATION.md).
+
 ## Application structure
 
 - `src/` contains the React and Tailwind dashboard and Web Speech implementation.

@@ -4,7 +4,7 @@ import re
 from uuid import uuid4
 
 from .deadline import NUMBER_WORDS, candidate_day, period_answer
-from .event import IST
+from .event import IST, LEGACY_EVENT_ID
 from .intent import Intent, classify
 from .parser import clean, parse, spoken_deadline, task_key, words
 from .replies import localized_team, read_query, reply, unknown
@@ -95,7 +95,7 @@ def task_id(text, allow_spoken_number=False):
 
 
 def targets(db, value, *, choices=(), exact_only=False, allow_spoken_number=False):
-    rows = Store.read_tasks(db)
+    rows = Store.read_tasks(db, include_version=True)
     if choices:
         allowed = {row["id"] for row in choices}
         rows = [row for row in rows if row["id"] in allowed]
@@ -198,8 +198,8 @@ def review(turn, draft, now):
 
 def duplicate(db, draft):
     rows = db.execute("""SELECT id, title, due_at FROM tasks
-                         WHERE deleted_at IS NULL AND team = ? AND id != ?""",
-                      (draft["team"], draft.get("task_id", 0)))
+                         WHERE event_id = ? AND deleted_at IS NULL AND assigned_team_id = ? AND id != ?""",
+                      (LEGACY_EVENT_ID, draft["team"], draft.get("task_id", 0)))
     due = datetime.fromisoformat(draft["due_at"]).astimezone(IST)
     return any(task_key(row["title"]) == task_key(draft["title"])
                and datetime.fromisoformat(row["due_at"]).astimezone(IST) == due for row in rows)
@@ -211,9 +211,10 @@ def apply_confirmation(db, turn, draft, now):
     moment = now.isoformat()
     identifier = draft.get("task_id")
     if operation != "create":
-        row = db.execute("SELECT * FROM tasks WHERE id = ? AND deleted_at IS NULL", (identifier,)).fetchone()
-        snapshot = draft["original"]
-        if row is None or any(row[key] != snapshot[key] for key in (*DETAIL_FIELDS, "status")):
+        row = db.execute("""
+            SELECT version FROM tasks WHERE event_id = ? AND id = ? AND deleted_at IS NULL
+        """, (LEGACY_EVENT_ID, identifier)).fetchone()
+        if row is None or row["version"] != draft["original"].get("version"):
             return reply(turn, "info", "That task changed. Please review it before trying again.",
                          "वह काम बदल चुका है। दोबारा निर्देश देने से पहले उसे देख लें।",
                          "Woh task badal gaya hai. Phir se command dene se pehle task dekh lijiye.")
@@ -222,24 +223,38 @@ def apply_confirmation(db, turn, draft, now):
                      "उसी टीम और समय सीमा के साथ यह काम पहले से मौजूद है।",
                      "Isi team aur deadline ke saath yeh task pehle se hai.")
     if operation == "create":
-        cursor = db.execute("""INSERT INTO tasks (title, team, due_at, status, created_at)
-                               VALUES (?, ?, ?, 'open', ?)""", (title, draft["team"], draft["due_at"], moment))
-        db.execute("INSERT INTO activity (task_id, action, occurred_at) VALUES (?, 'created', ?)",
-                   (cursor.lastrowid, moment))
+        cursor = db.execute("""
+            INSERT INTO tasks (event_id, title, assigned_team_id, due_at, status, created_at)
+            VALUES (?, ?, ?, ?, 'open', ?)
+        """, (LEGACY_EVENT_ID, title, draft["team"], draft["due_at"], moment))
+        Store.record_activity(db, LEGACY_EVENT_ID, cursor.lastrowid, "created", moment)
         team = localized_team(turn, draft["team"])
         return reply(turn, "created", f'Assigned “{title}” to {team}.',
                      f'“{title}” {team} टीम को सौंप दिया।', f'“{title}” {team} team ko assign kar diya.')
+    # The version check and task/activity writes share the same BEGIN IMMEDIATE transaction.
+    task_scope = (LEGACY_EVENT_ID, identifier)
     if operation == "edit":
-        db.execute("UPDATE tasks SET title = ?, team = ?, due_at = ? WHERE id = ?",
-                   (title, draft["team"], draft["due_at"], identifier))
+        db.execute("""
+            UPDATE tasks SET title = ?, due_at = ?, assigned_team_id = ?,
+                assignee_user_id = CASE WHEN assigned_team_id = ? THEN assignee_user_id END,
+                version = version + 1
+            WHERE event_id = ? AND id = ?
+        """, (title, draft["due_at"], draft["team"], draft["team"], *task_scope))
+        Store.record_activity(db, LEGACY_EVENT_ID, identifier, "edited", moment)
         return reply(turn, "edited", f'Saved changes to “{title}”.',
                      f'“{title}” में बदलाव सहेज दिए।', f'“{title}” ke changes save ho gaye.')
     if operation == "delete":
-        db.execute("UPDATE tasks SET deleted_at = ? WHERE id = ?", (moment, identifier))
+        db.execute("""
+            UPDATE tasks SET deleted_at = ?, version = version + 1 WHERE event_id = ? AND id = ?
+        """, (moment, *task_scope))
+        Store.record_activity(db, LEGACY_EVENT_ID, identifier, "deleted", moment)
         return reply(turn, "deleted", f'Deleted “{title}”.', f'“{title}” हटा दिया।', f'“{title}” delete kar diya.')
 
-    db.execute("UPDATE tasks SET status = 'completed', completed_at = ? WHERE id = ?", (moment, identifier))
-    db.execute("INSERT INTO activity (task_id, action, occurred_at) VALUES (?, 'completed', ?)", (identifier, moment))
+    db.execute("""
+        UPDATE tasks SET status = 'completed', completed_at = ?, version = version + 1
+        WHERE event_id = ? AND id = ?
+    """, (moment, *task_scope))
+    Store.record_activity(db, LEGACY_EVENT_ID, identifier, "completed", moment)
     return reply(turn, "completed", f'Marked “{title}” as completed.',
                  f'“{title}” पूरा दर्ज हो गया।', f'“{title}” complete mark ho gaya.')
 

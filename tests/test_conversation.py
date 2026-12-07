@@ -434,14 +434,16 @@ def test_existing_sqlite_schema_upgrades_without_losing_tasks(tmp_path):
     import sqlite3
 
     from backend.event import seed
-    from backend.store import SCHEMA
+    from backend.migrate import create_migrated_copy
+    from backend.migrations import ROUND2_SCHEMA
 
     path = tmp_path / "original.sqlite3"
     with sqlite3.connect(path) as db:
-        db.executescript(SCHEMA.replace("completed_at TEXT,\n    deleted_at TEXT", "completed_at TEXT"))
+        db.executescript(ROUND2_SCHEMA.replace("completed_at TEXT,\n    deleted_at TEXT", "completed_at TEXT"))
         seed(db, NOW)
         db.execute("UPDATE tasks SET title = 'Existing sound run' WHERE id = 1")
-    with TestClient(create_app(path, lambda: NOW)) as client:
+    migrated = create_migrated_copy(path, tmp_path / "migrated.sqlite3", now=NOW)
+    with TestClient(create_app(migrated, lambda: NOW)) as client:
         assert any(task["title"] == "Existing sound run" for task in dashboard(client)["tasks"])
         assert turn(client, "Delete task #1")["kind"] == "confirm"
         assert turn(client, "yes")["kind"] == "deleted"

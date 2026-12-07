@@ -2,6 +2,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
+LEGACY_EVENT_ID = 1
 
 TEAMS = [
     {"id": "production", "name": "Production", "lead": "Meera Joshi", "role": "Stage & venue", "hindi": "प्रोडक्शन",
