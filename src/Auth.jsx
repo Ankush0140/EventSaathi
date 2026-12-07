@@ -60,6 +60,7 @@ export function AccountGate({ children }) {
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [eventId, setEventId] = useState(null);
+  const [workspaceId] = useState(() => crypto.randomUUID());
   const [voiceNotice, setVoiceNotice] = useState(null);
   const currentSession = useRef(session);
   currentSession.current = session;
@@ -133,7 +134,7 @@ export function AccountGate({ children }) {
 
   async function changeEvent(id, notice = null) {
     if (id !== null) {
-      if (!notice) await accountRequest('events/' + id + '/select', 'POST');
+      if (!notice) await accountRequest('events/' + id + '/select', 'POST', { workspace_id: workspaceId });
       const current = await accountRequest('auth/session');
       if (currentSession.current?.csrf_token !== current.csrf_token) return;
       if (!current.events.some(item => item.id === id)) throw new Error('You no longer have access to that event.');
@@ -147,7 +148,7 @@ export function AccountGate({ children }) {
   }
 
   const event = session.events.find(item => item.id === eventId);
-  return children({ session, event, changeEvent, voiceNotice, accountRequest, expire, logout, error });
+  return children({ session, event, changeEvent, voiceNotice, workspaceId, accountRequest, expire, logout, error });
 }
 
 export function EnrollmentCode({ teams, request }) {

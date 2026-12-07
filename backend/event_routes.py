@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .auth import digest, event_access, new_token, timestamp, username_key
+from .coordination import read_task, task_alerts, verify_version
 from .parser import clean
 from .store import Store
 
@@ -198,21 +199,21 @@ def event_routes(store, auth, clock):
             require_team(db, event_id, assignment.team_id)
             if assignment.assignee_user_id is not None and not db.execute("""
                 SELECT 1 FROM event_memberships JOIN users ON users.id = event_memberships.user_id
-                WHERE event_id = ? AND user_id = ? AND team_id = ?
+                WHERE event_id = ? AND user_id = ? AND team_id = ? AND role='member'
                   AND revoked_at IS NULL AND users.disabled_at IS NULL
             """, (event_id, assignment.assignee_user_id, assignment.team_id)).fetchone():
                 raise HTTPException(422, "Assignee must be an active member of this event and team.")
-            row = db.execute("SELECT version FROM tasks WHERE event_id = ? AND id = ? AND deleted_at IS NULL",
-                             (event_id, task_id)).fetchone()
-            if row is None:
-                raise HTTPException(404, "Task not found.")
-            if row["version"] != assignment.version:
-                raise HTTPException(409, "That task changed. Reload it before assigning it.")
+            row = read_task(db, actor, task_id)
+            verify_version(row, assignment.version)
+            if (row["assigned_team_id"], row["assignee_user_id"]) == (assignment.team_id, assignment.assignee_user_id):
+                return {"id": task_id, "version": row["version"]}
             db.execute("""
                 UPDATE tasks SET assigned_team_id = ?, assignee_user_id = ?, version = version + 1
                 WHERE event_id = ? AND id = ?
             """, (assignment.team_id, assignment.assignee_user_id, event_id, task_id))
-            Store.record_activity(db, event_id, task_id, "edited", now.isoformat(), actor_user_id=actor.user_id)
+            Store.record_activity(db, event_id, task_id, "edited", now.isoformat(), actor_user_id=actor.user_id,
+                                  detail="assigned" if row["assignee_user_id"] is None and row["assigned_team_id"] == assignment.team_id else "reassigned")
+            task_alerts(db, event_id, task_id, now.isoformat(), row)
         return {"id": task_id, "version": assignment.version + 1}
 
     return router

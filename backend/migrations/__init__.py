@@ -133,7 +133,11 @@ def migrate_event_management(db, _now, _legacy):
     execute_script(db, Path(__file__).with_name("0003_event_management.sql").read_text(encoding="utf-8"))
 
 
-MIGRATIONS = (migrate_event_ownership, migrate_authentication, migrate_event_management)
+def migrate_coordination(db, _now, _legacy):
+    execute_script(db, Path(__file__).with_name("0004_task_coordination.sql").read_text(encoding="utf-8"))
+
+
+MIGRATIONS = (migrate_event_ownership, migrate_authentication, migrate_event_management, migrate_coordination)
 LATEST_VERSION = len(MIGRATIONS)
 
 

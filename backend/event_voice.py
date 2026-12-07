@@ -18,7 +18,7 @@ READ = (
     re.compile(r"^(.+?) (?:ke|ka|ki|के|का|की) (.+)$"),
     re.compile(r"^(.+?) (?:for|in|of) (?:the event )?(.+)$"),
 )
-QUERIES = {Intent.PENDING, Intent.COMPLETED, Intent.PROGRESS, Intent.ITINERARY}
+QUERIES = {Intent.PENDING, Intent.COMPLETED, Intent.PROGRESS, Intent.ITINERARY, Intent.MY_PENDING, Intent.OVERDUE, Intent.BRIEFING}
 
 
 def event_words(text):
@@ -34,8 +34,8 @@ def event_reference(text):
         if match := pattern.fullmatch(text):
             name, query = (match[1], match[2]) if index == 0 else (match[2], match[1])
             detected = classify(query)
-            if detected.intent in QUERIES and classify(text).intent not in {Intent.CREATE, Intent.COMPLETE, Intent.EDIT, Intent.DELETE}:
-                if name in {"aaj", "aj", "आज", "today", "event", "this event", "the event", "current event", "इवेंट", "इस इवेंट", "इवेंट की", "kal", "कल"}:
+            if detected.intent in QUERIES and classify(text).intent not in {Intent.CREATE, Intent.COMPLETE, Intent.EDIT, Intent.DELETE, Intent.START, Intent.ISSUE}:
+                if name in {"aaj", "aj", "आज", "today", "event", "this event", "the event", "current event", "इवेंट", "इस इवेंट", "इवेंट की", "kal", "कल", "mere", "मेरे"}:
                     return None
                 return name, detected
     return None
@@ -67,7 +67,7 @@ def handle_event_reference(db, store, turn, user, session, now):
         result["spoken"] = label + result.get("spoken", result["message"])
         result["message"] = label + result["message"]
         return {**result, "intent": intent, "keep_draft": True}
-    select_event(db, session, target["id"], reset=True)
+    select_event(db, session, target["id"], turn.workspace_id, reset=True)
     label = target["name"]
     return reply(turn, "switched_event", f"Switched to {label}.", f"{label} इवेंट खोल दिया।",
                  f"{label} event khol diya.", intent=intent, switch_event_id=target["id"])

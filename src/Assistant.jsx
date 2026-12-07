@@ -54,7 +54,7 @@ function VoiceDiagnostics({ locale, phase, capture, delivery }) {
   </details>;
 }
 
-export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, voiceNotice }) {
+export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, voiceNotice, workspaceId }) {
   const [speechChoice, setSpeechChoice] = useState(voiceNotice?.speechChoice || 'hinglish');
   const { mode: language, locale } = speechChoices[speechChoice];
   const debugVoice = new URLSearchParams(window.location.search).get('voiceDebug') === '1';
@@ -123,7 +123,7 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
     if (!text || locked.current || (retry && !resend)) return;
     locked.current = true;
     const request = resend || {
-      session_id: session.current, request_id: crypto.randomUUID(), language, text, replace, diagnostics: debugVoice,
+      session_id: session.current, workspace_id: workspaceId, request_id: crypto.randomUUID(), language, text, replace, diagnostics: debugVoice,
       confirmation_id: draft?.confirmation_id,
     };
     voice.silence();
@@ -178,7 +178,7 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
     }
     if (!answer.keep_draft) setDraft(answer.draft);
     setMessages(previous => [...previous, { role: 'assistant', message: answer.message, spoken: answer.spoken, kind: answer.kind }]);
-    if (['created', 'completed', 'edited', 'deleted'].includes(answer.kind)) onUpdate(answer.dashboard);
+    if (['created', 'completed', 'edited', 'deleted', 'started', 'issue_reported'].includes(answer.kind)) onUpdate(answer.dashboard);
     const needsReply = ['confirm', 'clarify', 'unknown'].includes(answer.kind);
     const continueVoice = fromVoice && needsReply ? voice.start : undefined;
     if (muted) continueVoice?.();

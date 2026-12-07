@@ -11,6 +11,11 @@ from .parser import NO, clean, completion_title, is_confirmation, team_mentions,
 class Intent(StrEnum):
     CREATE = "create"
     COMPLETE = "complete"
+    START = "start"
+    ISSUE = "report_issue"
+    MY_PENDING = "my_pending"
+    OVERDUE = "overdue"
+    BRIEFING = "briefing"
     PENDING = "list_pending"
     COMPLETED = "list_completed"
     PROGRESS = "event_progress"
@@ -28,6 +33,7 @@ class Instruction:
     intent: Intent
     value: str = ""
     today: bool = False
+    priority: str = "normal"
 
 
 def bounded(pattern):
@@ -80,6 +86,14 @@ NON_INSTRUCTION = re.compile(
     )
 
 
+START = (
+    re.compile(r"^(?:please\s+)?mark (?P<title>.+?) (?:as )?in progress$", re.I),
+    re.compile(r"^(?P<title>.+?) (?:start ho gay[ai]|shuru ho gay[ai]|शुरू हो ग(?:या|ई)(?: है)?)$", re.I),
+)
+ISSUE_PREFIX = re.compile(r"^(?:please )?report (?:(?:an?|the) )?(?:(urgent|high|normal|low) )?issue(?:[ :,]+|$)", re.I)
+ISSUE_SUFFIX = re.compile(r"(?:[ ,:]|^)(?:(urgent|high|normal|low) )?(?:issue report karo|इश्यू रिपोर्ट करो|समस्या दर्ज करो)$", re.I)
+
+
 def classify(text, catalog=TEAMS):
     raw = clean(text).strip(" .,!?।")
     normalized = words(raw)
@@ -89,6 +103,13 @@ def classify(text, catalog=TEAMS):
         return Instruction(Intent.CONFIRM)
     if not normalized or NON_INSTRUCTION.search(normalized):
         return Instruction(Intent.UNKNOWN)
+    if match := ISSUE_PREFIX.match(raw):
+        return Instruction(Intent.ISSUE, raw[match.end():], priority=match[1] or "normal")
+    if match := ISSUE_SUFFIX.search(raw):
+        return Instruction(Intent.ISSUE, raw[:match.start()].strip(" ,:"), priority=match[1] or "normal")
+    for pattern in START:
+        if match := pattern.fullmatch(raw):
+            return Instruction(Intent.START, match["title"])
     if match := CORRECT.match(raw):
         return Instruction(Intent.CORRECT, raw[match.end():].strip(" ,.:"))
     if match := MANAGEMENT_PREFIX.fullmatch(raw) or MANAGEMENT_SUFFIX.fullmatch(raw):
@@ -102,9 +123,14 @@ def classify(text, catalog=TEAMS):
     is_query = bool(re.search(READ, normalized) or SHORT_QUERY.fullmatch(normalized) or re.search(PROGRESS_QUESTION, normalized))
     if is_query:
         today = bool(re.search(TODAY, normalized))
+        if re.search(bounded(r"briefing|brief|ब्रीफिंग"), normalized):
+            return Instruction(Intent.BRIEFING, today=True)
         if re.search(TASKS, normalized):
+            if re.search(bounded(r"overdue|late|ओवरड्यू|देर वाले"), normalized):
+                return Instruction(Intent.OVERDUE, today=today)
             if re.search(PENDING, normalized):
-                return Instruction(Intent.PENDING, today=today)
+                own = re.search(bounded(r"my|mere|mera|meri|मेरे|मेरा|मेरी"), normalized)
+                return Instruction(Intent.MY_PENDING if own else Intent.PENDING, today=today)
             if re.search(COMPLETED, normalized):
                 return Instruction(Intent.COMPLETED, today=today)
         if re.search(ITINERARY, normalized):

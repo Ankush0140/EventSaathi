@@ -1,3 +1,5 @@
+import { isOverdue } from './sync';
+import { priorities } from './Coordination';
 import React, { useState } from 'react';
 import { Bell, CalendarDays, Check, CheckCircle2, ClipboardCheck, ClipboardList, Clock3, MapPin, UsersRound } from 'lucide-react';
 import { dateLabel, timeLabel, teamColors } from './api';
@@ -52,19 +54,33 @@ export function Stats({ tasks }) {
   </div>;
 }
 
-export function Tasks({ tasks, teams, preview, onView, onAction, manager }) {
+export function Tasks({ tasks, teams, preview, title = 'Task board', onView, onAction, onManage, manager }) {
   const [filter, setFilter] = useState('all');
-  const filtered = tasks.filter(task => filter === 'all' || task.status === filter);
+  const [teamFilter, setTeamFilter] = useState('');
+  const [assignee, setAssignee] = useState('');
+  const [priority, setPriority] = useState('');
+  const people = new Map(tasks.filter(task => task.assignee_user_id).map(task => [task.assignee_user_id, task.assignee_name]));
+  const filtered = tasks.filter(task => (filter === 'all' || task.status === filter)
+    && (!teamFilter || task.team === teamFilter) && (!priority || task.priority === priority)
+    && (!assignee || String(task.assignee_user_id ?? 'team') === assignee));
   const id = preview ? 'task-preview-title' : 'board-title';
   return <section className="panel tasks-panel" aria-labelledby={id}>
-    <PanelHeading icon={ClipboardCheck} title="Task board" description="Assignments and deadlines" id={id}>
+    <PanelHeading icon={ClipboardCheck} title={title} description="Assignments and deadlines" id={id}>
       {preview && <button onClick={onView} className="plain-action push" type="button">View all</button>}
     </PanelHeading>
     <div className="filters" aria-label="Filter tasks">
-      {[['all', 'All'], ['open', 'Open'], ['completed', 'Completed']].map(([value, label]) =>
+      {[['all', 'All'], ['open', 'Pending'], ['in_progress', 'In progress'], ['completed', 'Completed']].map(([value, label]) =>
         <button type="button" key={value} aria-pressed={filter === value}
           className={filter === value ? 'selected' : ''} onClick={() => setFilter(value)}>{label}</button>)}
     </div>
+    {!preview && <div className="task-filters">
+      <label>Team<select value={teamFilter} onChange={event => setTeamFilter(event.target.value)}><option value="">All teams</option>
+        {Object.values(teams).map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>
+      <label>Assignee<select value={assignee} onChange={event => setAssignee(event.target.value)}><option value="">Any assignee</option><option value="team">Entire team</option>
+        {[...people].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+      <label>Priority<select value={priority} onChange={event => setPriority(event.target.value)}><option value="">All priorities</option>
+        {priorities.map(value => <option value={value} key={value}>{value}</option>)}</select></label>
+    </div>}
     <div className="task-list">
       {(preview ? filtered.slice(0, 4) : filtered).map(task => {
         const complete = task.status === 'completed';
@@ -72,7 +88,7 @@ export function Tasks({ tasks, teams, preview, onView, onAction, manager }) {
           <div className="task-top">
             <span className={complete ? 'task-indicator done' : 'task-indicator'}>{complete && <Check size={12} />}</span>
             <h3>{task.title}</h3>
-            <span className={'status-pill ' + (complete ? 'green' : 'orange')}>{complete ? 'Completed' : 'Open'}</span>
+            <span className={'status-pill ' + (complete ? 'green' : 'orange')}>{complete ? 'Completed' : task.status === 'in_progress' ? 'In progress' : 'Pending'}</span>
           </div>
           <div className="task-meta">
             <span className={'team-pill ' + color(task.team)}>{teams[task.team]?.name || task.team}</span>
@@ -80,12 +96,18 @@ export function Tasks({ tasks, teams, preview, onView, onAction, manager }) {
               <Clock3 size={14} /> {dateLabel(task.due_at).split(' ').slice(0, 2).join(' ')} · {timeLabel(task.due_at)}
             </span>
             <span className="task-id">#{task.id}</span>
+            {task.assignee_name && <span>{task.assignee_name}</span>}
+            <span className={'execution-priority ' + task.priority}>{task.priority}</span>
+            {isOverdue(task) && <span className="overdue-label">Overdue</span>}
+            {onManage && <button className="plain-action" type="button" onClick={() => onManage(task)}>Manage</button>}
             {manager && <>
               <button type="button" className="plain-action" aria-label={'Edit ' + task.title}
                 onClick={() => onAction('edit', task.id)}>Edit</button>
               <button type="button" className="plain-action" aria-label={'Delete ' + task.title}
                 onClick={() => onAction('delete', task.id)}>Delete</button>
             </>}
+            {!manager && onAction && task.can_complete && task.status === 'open' && <button type="button" className="plain-action"
+              aria-label={'Start ' + task.title} onClick={() => onAction('start', task.id)}>Start</button>}
             {!manager && onAction && task.can_complete && <button type="button" className="plain-action"
               aria-label={'Complete ' + task.title} onClick={() => onAction('complete', task.id)}>Complete</button>}
           </div>
@@ -100,7 +122,7 @@ export function Teams({ teams, tasks, id }) {
   return <section className="panel info-panel" aria-labelledby={id}>
     <PanelHeading icon={UsersRound} title="Team directory" description="Leads and responsibilities" id={id} />
     <div className="team-list">{teams.map(team => {
-      const count = tasks.filter(task => task.team === team.id && task.status === 'open').length;
+      const count = tasks.filter(task => task.team === team.id && task.status !== 'completed').length;
       return <div className="team-row" key={team.id}>
         <span className={'team-avatar ' + color(team.id)}>{team.lead.split(' ').map(word => word[0]).join('')}</span>
         <div><h3>{team.name}</h3><p>{team.lead} · {team.role}</p></div>
@@ -135,7 +157,7 @@ export function Activity({ items, teams }) {
       const Icon = completed ? CheckCircle2 : ClipboardList;
       return <div className="activity-row" key={item.id}>
         <span className={'icon-box ' + (completed ? 'green' : 'purple')}><Icon size={16} /></span>
-        <div><h3>{item.title}</h3><p>{completed ? 'Completed' : 'Assigned'} · {teams[item.team]?.name}</p></div>
+        <div><h3>{item.title}</h3><p>{({ created: 'Created', completed: 'Completed', assigned: 'Assigned', reassigned: 'Reassigned', edited: 'Edited', in_progress: 'In progress', pending: 'Reopened', deadline_changed: 'Deadline changed', priority_changed: 'Priority changed', deleted: 'Deleted', issue_reported: 'Issue reported', issue_resolved: 'Issue resolved' }[item.action] || item.action)} · {teams[item.team]?.name}{item.actor && ' · ' + item.actor}</p></div>
         <time className="push">{timeLabel(item.occurred_at)}</time>
       </div>;
     })}</div>

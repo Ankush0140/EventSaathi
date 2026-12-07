@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  AudioLines, CalendarDays, ChevronRight, CircleHelp, ClipboardList, LayoutDashboard, UsersRound, X,
+  AudioLines, Bell, Flag, CalendarDays, ChevronRight, CircleHelp, ClipboardList, LayoutDashboard, UsersRound, X,
 } from 'lucide-react';
-import { eventRequest, example } from './api';
+import { dashboardRequest, eventRequest, example, timeLabel } from './api';
 import { AccountGate, EnrollmentCode } from './Auth';
 import { MyEvents } from './MyEvents';
 import { ItineraryManagement, TeamManagement } from './Management';
+import { createDashboardSync, myTasks } from './sync';
+import { Issues, Notifications, TaskEditor } from './Coordination';
 import { Assistant } from './Assistant';
 import { Activity, Hero, Itinerary, Stats, Tasks, Teams } from './Dashboard';
 import './style.css';
@@ -16,6 +18,8 @@ const navigation = [
   { id: 'tasks', label: 'Task board', icon: ClipboardList },
   { id: 'teams', label: 'Teams', icon: UsersRound },
   { id: 'itinerary', label: 'Itinerary', icon: CalendarDays },
+  { id: 'issues', label: 'Issues', icon: Flag },
+  { id: 'notifications', label: 'Notifications', icon: Bell },
 ];
 
 function Sidebar({ section, navigate, sections }) {
@@ -50,44 +54,69 @@ function getSection(sections) {
   return sections.some(item => item.id === section) ? section : 'overview';
 }
 
-function Workspace({ session, event, changeEvent, expire, logout, error, voiceNotice }) {
+function Workspace({ session, event, changeEvent, expire, logout, error, voiceNotice, workspaceId }) {
   const manager = event.role === 'manager';
-  const sections = manager ? navigation : navigation.filter(item => item.id !== 'teams');
+  const sections = manager ? navigation : navigation.filter(item => item.id !== 'teams').map(item =>
+    item.id === 'tasks' ? { ...item, label: 'My Tasks' } : item);
   const [section, setSection] = useState(() => getSection(sections));
   const [data, setData] = useState(null);
   const [switchError, setSwitchError] = useState('');
   const [switching, setSwitching] = useState(false);
-  const [loadError, setLoadError] = useState(false);
+  const [syncStatus, setSyncStatus] = useState(navigator.onLine ? 'connecting' : 'offline');
+  const [lastSync, setLastSync] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [editingTask, setEditingTask] = useState(null);
   const [help, setHelp] = useState(false);
   const [taskAction, setTaskAction] = useState(null);
-  const dashboardVersion = useRef(0);
+  const poll = useRef(null);
 
-  function updateDashboard(snapshot) {
-    dashboardVersion.current += 1;
-    setData(snapshot);
-    setLoadError(false);
+  async function request(path, method = 'GET', body, signal) {
+    const answer = await eventRequest(event.id, path, { method, body, signal, csrfToken: session.csrf_token, onExpired: expire });
+    if (method !== 'GET' && path !== 'conversation') void poll.current?.refresh(true);
+    return answer;
   }
 
-  function request(path, method = 'GET', body, signal) {
-    return eventRequest(event.id, path, { method, body, signal, csrfToken: session.csrf_token, onExpired: expire });
-  }
-
-  async function refresh() {
-    const version = ++dashboardVersion.current;
-    try {
-      const snapshot = await request('dashboard', 'GET', undefined, AbortSignal.timeout(12000));
-      if (version === dashboardVersion.current) updateDashboard(snapshot);
-    } catch {
-      if (version === dashboardVersion.current) setLoadError(true);
-    }
-  }
+  const refresh = () => poll.current?.refresh();
 
   useEffect(() => {
-    void refresh();
+    const dashboard = createDashboardSync({
+      load: async (tag, signal) => {
+        try {
+          return await dashboardRequest(event.id, tag, AbortSignal.any([signal, AbortSignal.timeout(12000)]));
+        } catch (error) {
+          if (error.status === 401) expire();
+          throw error;
+        }
+      },
+      onSnapshot: setData,
+      onState: (state, time, problem) => {
+        if (time) setLastSync(time);
+        setLoadError(problem || '');
+        setSyncStatus(navigator.onLine ? state : 'offline');
+      },
+    });
+    poll.current = dashboard;
+    const visible = () => {
+      if (!document.hidden && navigator.onLine) void dashboard.refresh();
+    };
+    const offline = () => setSyncStatus('offline');
     const sync = () => setSection(getSection(sections));
+    const timer = window.setInterval(visible, 5000);
+    visible();
+    document.addEventListener('visibilitychange', visible);
+    window.addEventListener('focus', visible);
+    window.addEventListener('online', visible);
+    window.addEventListener('offline', offline);
     window.addEventListener('hashchange', sync);
     window.addEventListener('popstate', sync);
     return () => {
+      dashboard.stop();
+      poll.current = null;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', visible);
+      window.removeEventListener('focus', visible);
+      window.removeEventListener('online', visible);
+      window.removeEventListener('offline', offline);
       window.removeEventListener('hashchange', sync);
       window.removeEventListener('popstate', sync);
     };
@@ -100,7 +129,11 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
   }
 
   function requestTaskAction(operation, taskId) {
-    setTaskAction({ text: operation + ' task #' + taskId });
+    instruct(operation === 'start' ? 'Mark task #' + taskId + ' as in progress' : operation + ' task #' + taskId);
+  }
+
+  function instruct(text) {
+    setTaskAction({ text });
     if (section !== 'overview') navigate('overview');
   }
 
@@ -118,6 +151,7 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
   }
 
   const tasks = data?.tasks || [];
+  const taskView = manager ? tasks : myTasks(tasks, session.user.id);
   const teams = data?.teams || [];
   const teamMap = Object.fromEntries(teams.map(team => [team.id, team]));
   const itinerary = { event: data?.event, items: data?.itinerary || [], teams: teamMap };
@@ -129,7 +163,12 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
       <header className="topbar">
         <div className="breadcrumb"><span>Workspace</span><ChevronRight size={15} /><strong>{page.label}</strong></div>
         <div className="top-actions">
-          <span className={'local-label' + (loadError ? ' offline' : '')}><i /> {loadError ? 'Unavailable' : data ? 'Workspace ready' : 'Connecting'}</span>
+          <span className={'local-label' + (['offline', 'unavailable'].includes(syncStatus) ? ' offline' : '')}
+            title={lastSync ? lastSync.toISOString() : undefined}><i /> {syncStatus === 'synced' ? 'Synced' : syncStatus === 'offline' ? 'Offline' : syncStatus === 'unavailable' ? 'Sync unavailable' : 'Connecting'}
+            {lastSync && ' · ' + timeLabel(lastSync) + ' IST'}</span>
+          <button type="button" className="icon-button" aria-label="Notifications" onClick={() => navigate('notifications')}>
+            <Bell size={18} />{data?.unread_count > 0 && <span className="unread-badge">{data.unread_count}</span>}
+          </button>
           <button type="button" className="icon-button" onClick={() => setHelp(!help)}
             aria-label="Show command help" aria-expanded={help}><CircleHelp size={21} /></button>
         </div>
@@ -147,10 +186,10 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
         {data?.event.status === 'archived' && <p className="notice" role="status">This event is archived. Tasks and itinerary are available for viewing.</p>}
         {help && <section className="panel help-panel" aria-label="Command help">
           <div><h2>Voice commands</h2>{manager && writable && <p>{example}</p>}
-            <p>“Show today’s pending tasks” or “Aaj ka schedule batao”.</p><p>“Switch to [event name]” or “[event name] ke pending tasks batao”.</p><p>“Mark sound check on main stage as completed.”</p><p>Reply “yes” or “haan” to confirm, or “cancel” to discard.</p></div>
+            <p>“Show today’s pending tasks” or “Aaj ka schedule batao”.</p><p>“Switch to [event name]” or “[event name] ke pending tasks batao”.</p><p>“Show my pending tasks”, “Mark stage setup as in progress” or “Show today’s briefing”.</p><p>Reply “yes” or “haan” to confirm, or “cancel” to discard.</p></div>
           <button className="icon-button" type="button" onClick={() => setHelp(false)} aria-label="Close command help"><X size={19} /></button>
         </section>}
-        {loadError && <div className="notice load-notice" role="alert">Could not load the dashboard.
+        {loadError && <div className="notice load-notice" role="alert">{loadError}
           <button type="button" className="plain-action" onClick={refresh}>Retry</button></div>}
         {section !== 'overview' && <div className="page-title"><h1>{page.label}</h1>
           {data && <p>{data.event.name}</p>}</div>}
@@ -158,8 +197,9 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
           <Hero event={data?.event} />
           <Stats tasks={tasks} />
           <div className="workspace-grid">
-            <Assistant taskAction={taskAction} request={request} onSwitch={changeEvent} voiceNotice={voiceNotice} onUpdate={snapshot => snapshot ? updateDashboard(snapshot) : refresh()} />
-            <Tasks tasks={tasks} teams={teamMap} manager={manager && writable} onAction={writable ? requestTaskAction : undefined} preview onView={() => navigate('tasks')} />
+            <Assistant taskAction={taskAction} request={request} onSwitch={changeEvent} voiceNotice={voiceNotice}
+              workspaceId={workspaceId} onUpdate={() => poll.current?.refresh(true)} />
+            <Tasks tasks={taskView} teams={teamMap} manager={manager && writable} onAction={writable ? requestTaskAction : undefined} preview onView={() => navigate('tasks')} />
           </div>
           <div className="overview-secondary">
             {manager && <Teams teams={teams} tasks={tasks} id="overview-teams" />}
@@ -167,7 +207,15 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
           </div>
           <Activity items={data?.activity || []} teams={teamMap} />
         </div>
-        {section === 'tasks' && <Tasks tasks={tasks} teams={teamMap} manager={manager && writable} onAction={writable ? requestTaskAction : undefined} />}
+        {section === 'tasks' && <>
+          {editingTask && writable && manager && <TaskEditor key={editingTask.id + ':' + editingTask.version} task={editingTask}
+            teams={teamMap} assignees={data.available_assignees} request={request} refresh={refresh} onClose={() => setEditingTask(null)} />}
+          <Tasks tasks={taskView} title={manager ? 'Task board' : 'My Tasks'} teams={teamMap} manager={manager && writable}
+            onManage={manager && writable ? setEditingTask : undefined} onAction={writable ? requestTaskAction : undefined} />
+        </>}
+        {section === 'notifications' && <Notifications items={data?.notifications || []} unread={data?.unread_count || 0} request={request} />}
+        {section === 'issues' && <Issues items={data?.issues || []} teams={teamMap} request={request} writable={writable}
+          manager={manager} memberTeam={event.team_id} onReview={instruct} />}
         {manager && section === 'teams' && <>
           <Teams teams={teams} tasks={tasks} id="teams-heading" />
           {writable && <><TeamManagement request={request} refresh={refresh} /><EnrollmentCode teams={teams} request={request} /></>}

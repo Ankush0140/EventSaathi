@@ -11,6 +11,13 @@ from .event import IST
 from .event_routes import NAME, TEAM_ID, require_team
 from .store import Store
 
+WORKSPACE_PATTERN = r"^[A-Za-z0-9_-]{12,80}$"
+LEGACY_WORKSPACE = "legacy-workspace"
+
+
+class WorkspaceSelection(BaseModel):
+    workspace_id: str = Field(pattern=WORKSPACE_PATTERN)
+
 Category = Literal["wedding", "corporate", "conference", "exhibition", "social", "other"]
 EventStatus = Literal["upcoming", "active", "completed", "archived"]
 
@@ -66,15 +73,16 @@ class ItineraryDetails(BaseModel):
                 self.team_id, self.notes.strip())
 
 
-def select_event(db, session, event_id, *, reset=False):
-    current = db.execute("SELECT event_id FROM selected_events WHERE auth_session = ?", (session,)).fetchone()
+def select_event(db, session, event_id, workspace=LEGACY_WORKSPACE, *, reset=False):
+    scope = (session, workspace)
+    current = db.execute("SELECT event_id FROM selected_events WHERE auth_session=? AND workspace_id=?", scope).fetchone()
     if reset or current is None or current["event_id"] != event_id:
-        db.execute("DELETE FROM scoped_conversations WHERE auth_session = ?", (session,))
-        db.execute("DELETE FROM scoped_receipts WHERE auth_session = ?", (session,))
+        db.execute("DELETE FROM scoped_conversations WHERE auth_session=? AND workspace_id=?", scope)
+        db.execute("DELETE FROM scoped_receipts WHERE auth_session=? AND workspace_id=?", scope)
         db.execute("""
-            INSERT INTO selected_events VALUES (?, ?)
-            ON CONFLICT(auth_session) DO UPDATE SET event_id = excluded.event_id
-        """, (session, event_id))
+            INSERT INTO selected_events (auth_session,workspace_id,event_id) VALUES (?,?,?)
+            ON CONFLICT(auth_session,workspace_id) DO UPDATE SET event_id=excluded.event_id
+        """, (*scope,event_id))
 
 
 def clear_event_proposals(db, event_id):
@@ -153,10 +161,10 @@ def event_management_routes(store, auth, clock):
         return {"id": event_id, "status": "archived"}
 
     @router.post("/{event_id}/select")
-    def select(event_id: int, request: Request):
+    def select(event_id: int, request: Request, selection: WorkspaceSelection | None = None):
         with store.connect(write=True) as db:
             _, session = access(db, request, event_id, write=True, allow_archive=True)
-            select_event(db, session, event_id)
+            select_event(db, session, event_id, selection.workspace_id if selection else LEGACY_WORKSPACE)
         return {"id": event_id}
 
     @router.get("/{event_id}/itinerary")

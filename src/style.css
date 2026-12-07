@@ -303,3 +303,17 @@ h1, h2, h3, p { margin: 0; }
   .management-form { grid-template-columns: minmax(0, 1fr); }
   .management-list li { flex-wrap: wrap; }
 }
+
+
+.task-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.task-filters label { flex: 1 1 110px; display: grid; gap: 4px; font-size: .82rem; min-width: 0; }
+.task-filters select { min-width: 0; max-width: 100%; padding: 6px; border: 1px solid var(--border); border-radius: 6px; background: white; }
+.execution-priority { text-transform: capitalize; }
+.execution-priority.high, .execution-priority.urgent, .overdue-label { font-weight: 700; color: #a5253d; }
+.unread-badge { font-size: .68rem; position: absolute; right: 1px; top: -4px; background: var(--accent); color: white; padding: 0 3px; border-radius: 5px; }
+.top-actions .icon-button { position: relative; }
+@media (max-width: 540px) {
+  .sidebar nav { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .task-meta { row-gap: 6px; }
+  .task-card { padding: 10px; }
+}

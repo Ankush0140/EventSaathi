@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .accounts import account_routes
 from .auth import AuthConfig, dummy_hash
+from .coordination import coordination_routes
 from .event import IST
 from .event_management import event_management_routes
 from .event_routes import event_routes
@@ -39,6 +40,7 @@ def create_app(db_path=None, clock=None, static_directory=None, *, auth_mode=Non
     app.include_router(event_routes(store, auth, current_time))
     app.include_router(event_management_routes(store, auth, current_time))
     app.include_router(voice_routes(store, auth, current_time))
+    app.include_router(coordination_routes(store, auth, current_time))
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, exc: RequestValidationError):

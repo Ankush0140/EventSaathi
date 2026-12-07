@@ -11,13 +11,25 @@ export function jsonOptions(method, payload, csrfToken, signal) {
   return { method, headers, body: payload === undefined ? undefined : JSON.stringify(payload), signal };
 }
 
-export async function api(path, options) {
-  const response = await fetch('/api/' + path, options);
+async function checked(response) {
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new ApiError(response.status, typeof body?.detail === 'string' ? body.detail : undefined);
   }
-  return response.json();
+  return response;
+}
+
+export async function api(path, options) {
+  return (await checked(await fetch('/api/' + path, options))).json();
+}
+
+export async function dashboardRequest(eventId, tag, signal) {
+  const response = await fetch('/api/events/' + eventId + '/dashboard', {
+    cache: 'no-store', signal, headers: tag ? { 'If-None-Match': tag } : {},
+  });
+  if (response.status === 304) return { tag };
+  await checked(response);
+  return { tag: response.headers.get('etag'), snapshot: await response.json() };
 }
 
 export async function eventRequest(eventId, path, { method = 'GET', body, csrfToken, signal, onExpired } = {}) {

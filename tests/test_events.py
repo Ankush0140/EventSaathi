@@ -209,7 +209,7 @@ def test_v2_copy_upgrade_preserves_event_and_legacy_itinerary(tmp_path):
     create_migrated_copy(source, destination, now=NOW)
     assert source.read_bytes() == original
     with closing(sqlite3.connect(destination)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute("SELECT event_id,position,starts_at FROM itinerary_items").fetchall() == before
         assert db.execute("SELECT status,event_date=end_date FROM events").fetchone() == ("active", 1)
