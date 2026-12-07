@@ -4,10 +4,10 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import authorized_client
 
 from backend.event import IST
-from backend.main import create_app
+from backend.parser import is_confirmation, words
 
 NOW = datetime(2026, 6, 1, 11, 0, tzinfo=IST)
 AMBIGUOUS_COMMAND = "Stage decoration 5 baje tak complete karna hai, production team ko assign karo."
@@ -17,17 +17,25 @@ SESSION = "eventsaathi-test-session"
 
 @pytest.fixture
 def client(tmp_path):
-    with TestClient(create_app(tmp_path / "test.sqlite3", lambda: NOW)) as session:
+    with authorized_client(tmp_path / "test.sqlite3", lambda: NOW) as session:
         yield session
 
 
 def turn(client, text, *, session=SESSION, request_id=None, language="en", replace=False, confirmation_id=None):
+    request_id = request_id or uuid4().hex
+    if confirmation_id is None and is_confirmation(words(text)):
+        confirmation_id = client.voice_requests.setdefault((session, request_id), client.confirmations.get(session))
     response = client.post("/api/conversation", json={
-        "session_id": session, "request_id": request_id or uuid4().hex,
+        "session_id": session, "request_id": request_id,
         "text": text, "language": language, "replace": replace, "confirmation_id": confirmation_id,
     })
     assert response.status_code == 200, response.text
-    return response.json()
+    data = response.json()
+    if data["draft"] and data["draft"].get("confirmation_id"):
+        client.confirmations[session] = data["draft"]["confirmation_id"]
+    else:
+        client.confirmations.pop(session, None)
+    return data
 
 
 def dashboard(client):
@@ -124,11 +132,11 @@ def test_replayed_request_does_not_duplicate_task_or_activity(client):
 
 def test_persistence_after_app_restarts(tmp_path):
     path = tmp_path / "persistent.sqlite3"
-    with TestClient(create_app(path, lambda: NOW)) as first:
+    with authorized_client(path, lambda: NOW) as first:
         assert turn(first, COMMAND)["kind"] == "confirm"
-    with TestClient(create_app(path, lambda: NOW)) as second:
+    with authorized_client(path, lambda: NOW) as second:
         assert turn(second, "yes")["kind"] == "created"
-    with TestClient(create_app(path, lambda: NOW)) as third:
+    with authorized_client(path, lambda: NOW) as third:
         assert len(dashboard(third)["tasks"]) == 7
 
 
@@ -216,7 +224,7 @@ def test_indian_time_expressions(client, clock, expected):
 
 def test_clarification_keeps_tomorrow_and_uses_kolkata_date(tmp_path):
     instant = datetime(2026, 6, 1, 20, 0, tzinfo=timezone.utc)
-    with TestClient(create_app(tmp_path / "timezone.sqlite3", lambda: instant)) as client:
+    with authorized_client(tmp_path / "timezone.sqlite3", lambda: instant) as client:
         data = dashboard(client)
         assert data["event"]["date"] == "2026-06-02"
         assert data["event"]["time_zone"] == "Asia/Kolkata"
@@ -408,9 +416,9 @@ def test_delete_rechecks_task_if_another_session_changes_it(client):
 
 def test_itinerary_only_returns_actual_items_for_today(tmp_path):
     path = tmp_path / "different-day.sqlite3"
-    with TestClient(create_app(path, lambda: NOW)):
+    with authorized_client(path, lambda: NOW):
         pass
-    with TestClient(create_app(path, lambda: NOW.replace(day=2))) as client:
+    with authorized_client(path, lambda: NOW.replace(day=2)) as client:
         result = turn(client, "आज का कार्यक्रम बताओ", language="hi")
         assert result["kind"] == "result" and result["items"] == []
         assert "कोई कार्यक्रम" in result["message"]
@@ -443,7 +451,7 @@ def test_existing_sqlite_schema_upgrades_without_losing_tasks(tmp_path):
         seed(db, NOW)
         db.execute("UPDATE tasks SET title = 'Existing sound run' WHERE id = 1")
     migrated = create_migrated_copy(path, tmp_path / "migrated.sqlite3", now=NOW)
-    with TestClient(create_app(migrated, lambda: NOW)) as client:
+    with authorized_client(migrated, lambda: NOW) as client:
         assert any(task["title"] == "Existing sound run" for task in dashboard(client)["tasks"])
         assert turn(client, "Delete task #1")["kind"] == "confirm"
         assert turn(client, "yes")["kind"] == "deleted"

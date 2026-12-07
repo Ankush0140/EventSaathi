@@ -1,6 +1,8 @@
 services:
   eventsaathi:
     build: .
+    environment:
+      EVENTSAATHI_AUTH_MODE: ${EVENTSAATHI_AUTH_MODE:-localhost}
     ports:
       - "127.0.0.1:${EVENTSAATHI_PORT:-3000}:3000"
     volumes:

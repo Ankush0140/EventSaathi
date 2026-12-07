@@ -4,9 +4,13 @@
 
 A voice-first event operations desk for **Wispr × Scaler – India Runs on Voice**. EventSaathi helps event planners, vendors, and freelancers coordinate on-ground work for the livelihoods and small business theme.
 
-## Run with Docker
+## Round 3 Phase 2 review
 
-Use Docker Engine with Linux containers and the Docker Compose v2 plugin. On Windows, start Docker Desktop in Linux container mode. Make sure host port 3000 is available. The first build needs network access to the public container and package registries. In the EventSaathi folder, run:
+Phase 2 requires local sign-in and event membership. Use the [isolated setup and authentication guide](docs/AUTHENTICATION.md) to start with a fresh or migrated database and create your first manager. The voice assistant and text fallback are available after sign-in. See the [Phase 2 verification report](docs/PHASE2_VERIFICATION.md) for the automated and startup results.
+
+## Docker configuration
+
+Use Docker Engine with Linux containers and the Docker Compose v2 plugin. On Windows, start Docker Desktop in Linux container mode. Make sure host port 3000 is available. The first build needs network access to the public container and package registries. For Phase 2, use the isolated Compose project and manager setup described above. For an already prepared database, start the configured project:
 
 ```sh
 docker compose up
@@ -55,21 +59,20 @@ If the panel shows `language-not-supported`, or if English (India) consistently 
 
 Changing the speech option aborts the previous capture and clears the unfinished conversation in the UI. Existing tasks are preserved. Diagnostics are opt-in and kept in the current page. The debug echo is not stored in the database.
 
-## Run directly on Windows
+## Build and install directly on Windows
 
-This serves the same production frontend and API on port 3000. Stop any other instance on that port first.
+Build the frontend and install the backend dependencies, then use the isolated database and account setup in the authentication guide.
 
 ```powershell
 npm.cmd ci
 npm.cmd run build
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 3000
 ```
 
-The direct run stores data in `data/eventsaathi.sqlite3`. On macOS or Linux, use `npm` and `.venv/bin/python`.
+On macOS or Linux, use `npm` and `.venv/bin/python`.
 
-## Release verification
+## Round 2 release verification
 
 | Check | Verified result |
 | --- | --- |
@@ -98,11 +101,11 @@ Backend tests use temporary SQLite databases and cover multilingual creation and
 - The API runs on Python 3.11 with FastAPI, Uvicorn, the Python SQLite module, and tzdata for Asia/Kolkata. The test suite also uses pytest, HTTPX, and Node’s built-in test runner.
 - Voice input requires a compatible browser, microphone permission, and the browser’s speech recognition service. The service may require internet access and vary by locale. Text commands work without speech recognition. Spoken replies depend on the system voices available to the browser.
 - The parser handles the commands in this README using local rules. Open-ended requests and unrecognized phrasing may need to be rephrased or entered through the transcript box.
-- The release is a single-workspace demo with fictional seed data, a fixed team directory, and no sign-in or multi-tenant access control. The sample itinerary is seeded for the first startup date. Today’s queries follow the current date in Kolkata.
+- Fresh installations include one fictional event and sample tasks. Phase 2 supports additional authorized events and event-specific teams. The sample itinerary is seeded for the first startup date. Today’s queries follow the current date in Kolkata.
 
-## Round 3 Phase 1 database
+## Round 3 Phase 1 database guide
 
-Start Phase 1 against a fresh database or an explicitly migrated copy. The app refuses to migrate a Round 2 database in place. See the [schema and copy-first migration guide](docs/DATABASE.md) and [migration verification report](docs/MIGRATION_VERIFICATION.md).
+For the Phase 1 baseline, start against a fresh database or an explicitly migrated copy. The app refuses to migrate a Round 2 database in place. See the [schema and copy-first migration guide](docs/DATABASE.md) and [migration verification report](docs/MIGRATION_VERIFICATION.md).
 
 ## Application structure
 

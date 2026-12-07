@@ -5,7 +5,7 @@ import re
 
 from .deadline import WORD
 from .event import TEAMS
-from .parser import NO, clean, completion_title, is_confirmation, words
+from .parser import NO, clean, completion_title, is_confirmation, team_mentions, words
 
 
 class Intent(StrEnum):
@@ -49,8 +49,7 @@ CREATE_PREFIX = re.compile(
     re.I,
 )
 CREATE_SUFFIX = bounded(r"assign karo|assign kar do|asign karo|asain karo|saunp do|saump do|असाइन करो|असाइन कर दो|असाइन करना है|सौंप दो|सौंप दें|सौंपो")
-TEAM_CUE = bounded(r"team|crew|टीम|दल|" + "|".join(re.escape(team["name"].lower()) for team in TEAMS)
-                   + "|" + "|".join(re.escape(team["hindi"]) for team in TEAMS))
+TEAM_CUE = bounded(r"team|crew|टीम|दल")
 PROGRESS_QUESTION = bounded(r"कितना काम (?:पूरा )?हुआ|kitna kaam (?:poora |pura )?hua|how much (?:of the )?work is done")
 
 CORRECT = re.compile(
@@ -81,7 +80,7 @@ NON_INSTRUCTION = re.compile(
     )
 
 
-def classify(text):
+def classify(text, catalog=TEAMS):
     raw = clean(text).strip(" .,!?।")
     normalized = words(raw)
     if normalized in NO:
@@ -96,7 +95,7 @@ def classify(text):
         intent = Intent.DELETE if words(match["action"]) in DELETE_WORDS else Intent.EDIT
         return Instruction(intent, match["target"].strip())
     if CREATE_PREFIX.match(raw) or (
-        re.search(CREATE_SUFFIX, raw, re.I) and (re.search(TEAM_CUE, normalized) or re.search(TASKS, normalized))
+        re.search(CREATE_SUFFIX, raw, re.I) and (re.search(TEAM_CUE, normalized) or re.search(TASKS, normalized) or team_mentions(raw, catalog))
     ):
         return Instruction(Intent.CREATE, raw)
 

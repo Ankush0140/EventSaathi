@@ -40,42 +40,61 @@ class Store:
             return self.read_dashboard(db)
 
     @staticmethod
-    def read_dashboard(db):
+    def read_dashboard(db, event_id=LEGACY_EVENT_ID, *, team_id=None, user_id=None):
         event = db.execute("""
             SELECT name, venue, city, duration, event_date AS date, time_zone
             FROM events WHERE id = ?
-        """, (LEGACY_EVENT_ID,)).fetchone()
-        tasks = Store.read_tasks(db)
+        """, (event_id,)).fetchone()
+        tasks = Store.read_tasks(db, event_id, team_id=team_id, completion_user_id=user_id)
         activity = [dict(row) for row in db.execute("""
             SELECT activity.id, activity.action, activity.occurred_at, tasks.title,
                    tasks.assigned_team_id AS team
             FROM activity JOIN tasks ON tasks.event_id = activity.event_id AND tasks.id = activity.task_id
             WHERE activity.event_id = ? AND tasks.deleted_at IS NULL
+              AND (? IS NULL OR tasks.assigned_team_id = ?)
               AND activity.action IN ('created', 'completed')
             ORDER BY activity.occurred_at DESC, activity.id DESC LIMIT 8
-        """, (LEGACY_EVENT_ID,))]
-        _, itinerary = Store.read_itinerary(db)
+        """, (event_id, team_id, team_id))]
+        _, itinerary = Store.read_itinerary(db, event_id)
         teams = [dict(row) for row in db.execute("""
             SELECT id, name, lead, role FROM teams WHERE event_id = ? ORDER BY rowid
-        """, (LEGACY_EVENT_ID,))]
+        """, (event_id,))]
         return {"event": dict(event), "teams": teams, "itinerary": itinerary, "tasks": tasks, "activity": activity}
 
     @staticmethod
-    def read_tasks(db, *, include_version=False):
-        version = ", version" if include_version else ""
-        return [dict(row) for row in db.execute(f"""
-            SELECT id, title, assigned_team_id AS team, due_at, status, created_at, completed_at{version}
-            FROM tasks WHERE event_id = ? AND deleted_at IS NULL ORDER BY status DESC, due_at, id
-        """, (LEGACY_EVENT_ID,))]
+    def read_tasks(db, event_id=LEGACY_EVENT_ID, *, team_id=None, include_version=False, completion_user_id=None):
+        rows = [dict(row) for row in db.execute("""
+            SELECT id, title, assigned_team_id AS team, due_at, status, created_at, completed_at,
+                   version, assignee_user_id
+            FROM tasks WHERE event_id = ? AND deleted_at IS NULL
+              AND (? IS NULL OR assigned_team_id = ?)
+            ORDER BY status DESC, due_at, id
+        """, (event_id, team_id, team_id))]
+        for task in rows:
+            if completion_user_id is not None:
+                task["can_complete"] = task["status"] == "open" and task["assignee_user_id"] in (None, completion_user_id)
+            if not include_version:
+                task.pop("version")
+                task.pop("assignee_user_id")
+        return rows
 
     @staticmethod
-    def read_itinerary(db):
-        day = db.execute("SELECT event_date FROM events WHERE id = ?", (LEGACY_EVENT_ID,)).fetchone()[0]
+    def team_catalog(db, event_id):
+        teams = {row["id"]: {**dict(row), "aliases": []} for row in db.execute("""
+            SELECT id, name, hindi_name AS hindi FROM teams WHERE event_id = ?
+        """, (event_id,))}
+        for row in db.execute("SELECT team_id, alias FROM team_aliases WHERE event_id = ? ORDER BY alias_key", (event_id,)):
+            teams[row["team_id"]]["aliases"].append(row["alias"])
+        return teams
+
+    @staticmethod
+    def read_itinerary(db, event_id=LEGACY_EVENT_ID):
+        day = db.execute("SELECT event_date FROM events WHERE id = ?", (event_id,)).fetchone()[0]
         itinerary = []
         for row in db.execute("""
             SELECT starts_at, title, team_id AS team
             FROM itinerary_items WHERE event_id = ? ORDER BY position
-        """, (LEGACY_EVENT_ID,)):
+        """, (event_id,)):
             start = datetime.fromisoformat(row["starts_at"])
             itinerary.append({"time": start.strftime("%H:%M"), **dict(row)})
         return day, itinerary

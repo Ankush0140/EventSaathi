@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Mic, SendHorizontal, Sparkles, Square, Volume2, VolumeX, X } from 'lucide-react';
-import { api, example } from './api';
+import { example } from './api';
 import { languages, useSpeech } from './speech';
 
 const voiceCopy = {
@@ -54,7 +54,7 @@ function VoiceDiagnostics({ locale, phase, capture, delivery }) {
   </details>;
 }
 
-export function Assistant({ onUpdate, taskAction }) {
+export function Assistant({ onUpdate, taskAction, request: eventApi }) {
   const [speechChoice, setSpeechChoice] = useState('hinglish');
   const { mode: language, locale } = speechChoices[speechChoice];
   const debugVoice = new URLSearchParams(window.location.search).get('voiceDebug') === '1';
@@ -70,6 +70,8 @@ export function Assistant({ onUpdate, taskAction }) {
   const session = useRef(null);
   if (session.current === null) session.current = crypto.randomUUID();
   const locked = useRef(false);
+  const mounted = useRef(false);
+  const sender = useRef(null);
   const thread = useRef(null);
   const field = useRef(null);
   const panel = useRef(null);
@@ -88,6 +90,13 @@ export function Assistant({ onUpdate, taskAction }) {
     },
     onError: setStatus,
   });
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      sender.current?.abort();
+    };
+  }, []);
   const recording = ['starting', 'listening', 'stopping'].includes(voice.phase);
   const speaking = voice.phase === 'speaking';
   const inputDisabled = recording || speaking || busy || Boolean(retry);
@@ -116,23 +125,31 @@ export function Assistant({ onUpdate, taskAction }) {
     setBusy(true);
     setStatus('');
     if (!resend) setMessages(previous => [...previous, { role: 'user', message: text }]);
+    const controller = new AbortController();
+    sender.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 12000);
     let answer;
     try {
-      answer = await api('conversation', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(request),
-        signal: AbortSignal.timeout(12000),
-      });
-    } catch {
+      answer = await eventApi('conversation', 'POST', request, controller.signal);
+    } catch (error) {
+      if (!mounted.current || error.status === 401) return;
       if (debugVoice) setDelivery(previous => ({ ...previous, backend: 'Request failed' }));
-      setRetry({ request, fromVoice });
-      setStatus('Could not verify the server response. Retry this message before sending another command.');
+      if (error.status && error.status < 500) {
+        setRetry(null);
+        setDraft(null);
+        setStatus(error.message);
+      } else {
+        setRetry({ request, fromVoice });
+        setStatus('Could not verify the server response. Retry this message before sending another command.');
+      }
       return;
     } finally {
+      window.clearTimeout(timeout);
+      sender.current = null;
       locked.current = false;
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
+    if (!mounted.current) return;
 
     if (debugVoice) setDelivery(previous => ({
       ...previous, backend: 'Response received', received: answer.diagnostics?.received_text,

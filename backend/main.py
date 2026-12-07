@@ -1,52 +1,26 @@
 from contextlib import asynccontextmanager
 from datetime import datetime
-import json
 import os
 from pathlib import Path
-from typing import Literal
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
 
-from .conversation import MUTATIONS, process_turn
+from .accounts import account_routes
+from .auth import AuthConfig, dummy_hash
 from .event import IST
-from .intent import classify
+from .event_routes import event_routes
 from .store import Store
+from .voice_routes import voice_routes
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-class Turn(BaseModel):
-    session_id: str = Field(pattern=r"^[A-Za-z0-9_-]{12,80}$")
-    request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{12,80}$")
-    text: str = Field(min_length=1, max_length=500)
-    language: Literal["en", "hi", "hinglish"] = "hinglish"
-    replace: bool = False
-    diagnostics: bool = False
-    confirmation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
-
-    @field_validator("text")
-    @classmethod
-    def nonblank(cls, value):
-        if not value.strip():
-            raise ValueError("Enter a command first.")
-        return value.strip()
-
-
-def save_draft(db, turn, draft):
-    if draft is None:
-        db.execute("DELETE FROM conversations WHERE session_id = ?", (turn.session_id,))
-    else:
-        db.execute("""
-            INSERT INTO conversations (session_id, draft) VALUES (?, ?)
-            ON CONFLICT(session_id) DO UPDATE SET draft = excluded.draft
-        """, (turn.session_id, json.dumps(draft, ensure_ascii=False)))
-
-
-def create_app(db_path=None, clock=None, static_directory=None):
+def create_app(db_path=None, clock=None, static_directory=None, *, auth_mode=None):
     store = Store(db_path or os.environ.get("EVENTSAATHI_DB", ROOT / "data" / "eventsaathi.sqlite3"))
+    auth = AuthConfig(auth_mode or os.environ.get("EVENTSAATHI_AUTH_MODE", "https"))
     get_time = clock or (lambda: datetime.now(IST))
 
     def current_time():
@@ -55,40 +29,26 @@ def create_app(db_path=None, clock=None, static_directory=None):
     @asynccontextmanager
     async def lifespan(_app):
         store.initialize(current_time())
+        dummy_hash()
         yield
 
-    app = FastAPI(title="EventSaathi", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="EventSaathi", version="2.0.0", lifespan=lifespan)
+    app.middleware("http")(auth.enforce)
+    app.include_router(account_routes(store, auth, current_time))
+    app.include_router(event_routes(store, auth, current_time))
+    app.include_router(voice_routes(store, auth, current_time))
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, exc: RequestValidationError):
+        # Validation failures must not echo submitted passwords or enrollment codes.
+        fields = [{"loc": error["loc"], "type": error["type"]} for error in exc.errors()]
+        return JSONResponse({"detail": "Check the submitted fields.", "fields": fields}, status_code=422)
 
     @app.get("/api/health")
     def health():
         with store.connect() as db:
-            db.execute("SELECT 1 FROM metadata").fetchone()
+            db.execute("SELECT id FROM events LIMIT 1").fetchone()
         return {"status": "ok"}
-
-    @app.get("/api/dashboard")
-    def dashboard():
-        return store.dashboard()
-
-    @app.post("/api/conversation")
-    def conversation(turn: Turn):
-        with store.connect(write=True) as db:
-            receipt = db.execute("SELECT response FROM receipts WHERE session_id = ? AND request_id = ?",
-                                 (turn.session_id, turn.request_id)).fetchone()
-            if receipt:
-                response = json.loads(receipt[0])
-            else:
-                row = db.execute("SELECT draft FROM conversations WHERE session_id = ?", (turn.session_id,)).fetchone()
-                instruction = classify(turn.text)
-                response = process_turn(db, turn, current_time(), json.loads(row[0]) if row else None, instruction)
-                response["intent"] = instruction.intent.value
-                save_draft(db, turn, response["draft"])
-                db.execute("INSERT INTO receipts VALUES (?, ?, ?)",
-                           (turn.session_id, turn.request_id, json.dumps(response, ensure_ascii=False)))
-            if turn.diagnostics:
-                response["diagnostics"] = {"received_text": turn.text, "language": turn.language}
-            if response["kind"] in MUTATIONS:
-                response["dashboard"] = store.read_dashboard(db)
-        return response
 
     dist = Path(static_directory or ROOT / "dist")
     if (dist / "index.html").is_file():

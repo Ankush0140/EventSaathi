@@ -1,7 +1,7 @@
 """Localized conversation and database-backed readouts."""
 from datetime import datetime
 
-from .event import IST, TEAMS_BY_ID
+from .event import IST
 from .intent import Intent
 from .parser import spoken_deadline
 from .store import Store
@@ -16,8 +16,8 @@ def reply(turn, kind, english, hindi, hinglish, draft=None, **extra):
 
 
 def localized_team(turn, team_id):
-    entry = TEAMS_BY_ID[team_id]
-    return choose(turn, entry["name"], entry["hindi"], entry["name"])
+    entry = turn.teams[team_id]
+    return choose(turn, entry["name"], entry["hindi"] or entry["name"], entry["name"])
 
 
 def unknown(turn, draft):
@@ -40,7 +40,7 @@ def listed(draft, headline, rows, labels, speech_labels):
 def read_query(db, turn, instruction, now, draft):
     intent = instruction.intent
     if intent == Intent.ITINERARY:
-        day, itinerary = Store.read_itinerary(db)
+        day, itinerary = Store.read_itinerary(db, turn.access.event_id)
         rows = itinerary if day == now.date().isoformat() else []
         headline = choose(
             turn,
@@ -52,7 +52,8 @@ def read_query(db, turn, instruction, now, draft):
         labels = [f'{time} · {row["title"]}' for time, row in zip(times, rows)]
         return listed(draft, headline, rows, labels, labels)
 
-    tasks = Store.read_tasks(db)
+    tasks = Store.read_tasks(db, turn.access.event_id,
+                             team_id=None if turn.access.manager else turn.access.team_id)
     if intent == Intent.PROGRESS:
         total = len(tasks)
         completed = sum(task["status"] == "completed" for task in tasks)

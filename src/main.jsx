@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import {
   AudioLines, CalendarDays, ChevronRight, CircleHelp, ClipboardList, LayoutDashboard, UsersRound, X,
 } from 'lucide-react';
-import { api, example } from './api';
+import { eventRequest, example } from './api';
+import { AccountGate, EnrollmentCode } from './Auth';
 import { Assistant } from './Assistant';
 import { Activity, Hero, Itinerary, Stats, Tasks, Teams } from './Dashboard';
 import './style.css';
@@ -15,7 +16,7 @@ const navigation = [
   { id: 'itinerary', label: 'Itinerary', icon: CalendarDays },
 ];
 
-function Sidebar({ section, navigate }) {
+function Sidebar({ section, navigate, sections }) {
   return <aside className="sidebar">
     <a className="brand-link" href="#overview" onClick={event => {
       event.preventDefault();
@@ -27,7 +28,7 @@ function Sidebar({ section, navigate }) {
     <div className="sidebar-content">
       <p className="sidebar-label">Workspace</p>
       <nav aria-label="Workspace">
-        {navigation.map(({ id, label, icon: Icon }) =>
+        {sections.map(({ id, label, icon: Icon }) =>
           <button key={id} type="button" onClick={() => navigate(id)}
             className={section === id ? 'nav-item active' : 'nav-item'}
             aria-current={section === id ? 'page' : undefined}>
@@ -42,13 +43,15 @@ function Sidebar({ section, navigate }) {
   </aside>;
 }
 
-function getSection() {
+function getSection(sections) {
   const section = window.location.hash.slice(1);
-  return navigation.some(item => item.id === section) ? section : 'overview';
+  return sections.some(item => item.id === section) ? section : 'overview';
 }
 
-function App() {
-  const [section, setSection] = useState(getSection);
+function Workspace({ session, event, changeEvent, expire, logout, error }) {
+  const manager = event.role === 'manager';
+  const sections = manager ? navigation : navigation.filter(item => item.id !== 'teams');
+  const [section, setSection] = useState(() => getSection(sections));
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState(false);
   const [help, setHelp] = useState(false);
@@ -61,10 +64,14 @@ function App() {
     setLoadError(false);
   }
 
+  function request(path, method = 'GET', body, signal) {
+    return eventRequest(event.id, path, { method, body, signal, csrfToken: session.csrf_token, onExpired: expire });
+  }
+
   async function refresh() {
     const version = ++dashboardVersion.current;
     try {
-      const snapshot = await api('dashboard', { signal: AbortSignal.timeout(12000) });
+      const snapshot = await request('dashboard', 'GET', undefined, AbortSignal.timeout(12000));
       if (version === dashboardVersion.current) updateDashboard(snapshot);
     } catch {
       if (version === dashboardVersion.current) setLoadError(true);
@@ -73,7 +80,7 @@ function App() {
 
   useEffect(() => {
     void refresh();
-    const sync = () => setSection(getSection());
+    const sync = () => setSection(getSection(sections));
     window.addEventListener('hashchange', sync);
     window.addEventListener('popstate', sync);
     return () => {
@@ -97,10 +104,10 @@ function App() {
   const teams = data?.teams || [];
   const teamMap = Object.fromEntries(teams.map(team => [team.id, team]));
   const itinerary = { event: data?.event, items: data?.itinerary || [], teams: teamMap };
-  const page = navigation.find(item => item.id === section);
+  const page = sections.find(item => item.id === section) || sections[0];
 
   return <div className="app-shell">
-    <Sidebar section={section} navigate={navigate} />
+    <Sidebar section={section} navigate={navigate} sections={sections} />
     <div className="main-shell">
       <header className="topbar">
         <div className="breadcrumb"><span>Workspace</span><ChevronRight size={15} /><strong>{page.label}</strong></div>
@@ -110,9 +117,17 @@ function App() {
             aria-label="Show command help" aria-expanded={help}><CircleHelp size={21} /></button>
         </div>
       </header>
+      <div className="account-strip">
+        <label>Event <select value={event.id} onChange={item => changeEvent(Number(item.target.value))}>
+          {session.events.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
+        </select></label>
+        <span><strong>{session.user.display_name}</strong> · {manager ? 'Manager' : 'Team member'}</span>
+        <button type="button" className="plain-action" onClick={logout}>Sign out</button>
+        {error && <span role="alert">{error}</span>}
+      </div>
       <main className="content">
         {help && <section className="panel help-panel" aria-label="Command help">
-          <div><h2>Voice commands</h2><p>{example}</p>
+          <div><h2>Voice commands</h2>{manager && <p>{example}</p>}
             <p>“Show today’s pending tasks” or “Aaj ka schedule batao”.</p><p>“Mark sound check on main stage as completed.”</p><p>Reply “yes” or “haan” to confirm, or “cancel” to discard.</p></div>
           <button className="icon-button" type="button" onClick={() => setHelp(false)} aria-label="Close command help"><X size={19} /></button>
         </section>}
@@ -124,17 +139,20 @@ function App() {
           <Hero event={data?.event} />
           <Stats tasks={tasks} />
           <div className="workspace-grid">
-            <Assistant taskAction={taskAction} onUpdate={snapshot => snapshot ? updateDashboard(snapshot) : refresh()} />
-            <Tasks tasks={tasks} teams={teamMap} onAction={requestTaskAction} preview onView={() => navigate('tasks')} />
+            <Assistant taskAction={taskAction} request={request} onUpdate={snapshot => snapshot ? updateDashboard(snapshot) : refresh()} />
+            <Tasks tasks={tasks} teams={teamMap} manager={manager} onAction={requestTaskAction} preview onView={() => navigate('tasks')} />
           </div>
           <div className="overview-secondary">
-            <Teams teams={teams} tasks={tasks} id="overview-teams" />
+            {manager && <Teams teams={teams} tasks={tasks} id="overview-teams" />}
             <Itinerary {...itinerary} id="overview-itinerary" />
           </div>
           <Activity items={data?.activity || []} teams={teamMap} />
         </div>
-        {section === 'tasks' && <Tasks tasks={tasks} teams={teamMap} onAction={requestTaskAction} />}
-        {section === 'teams' && <Teams teams={teams} tasks={tasks} id="teams-heading" />}
+        {section === 'tasks' && <Tasks tasks={tasks} teams={teamMap} manager={manager} onAction={requestTaskAction} />}
+        {manager && section === 'teams' && <>
+          <Teams teams={teams} tasks={tasks} id="teams-heading" />
+          <EnrollmentCode teams={teams} request={request} />
+        </>}
         {section === 'itinerary' && <Itinerary {...itinerary} id="itinerary-heading" />}
         <footer className="content-footer">Wispr × Scaler · India Runs on Voice</footer>
       </main>
@@ -142,4 +160,6 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(<AccountGate>
+  {props => <Workspace key={props.session.user.id + ':' + props.event.id} {...props} />}
+</AccountGate>);

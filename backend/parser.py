@@ -70,9 +70,11 @@ def task_key(text):
     return TITLE_ALIAS_PATTERN.sub(lambda match: TITLE_ALIASES[match[0]], words(text))
 
 
-def team_mentions(text):
+def team_mentions(text, catalog=TEAMS):
     candidates = []
-    for team in TEAMS:
+    for team in catalog:
+        if not team['aliases']:
+            continue
         aliases = "|".join(re.escape(alias) for alias in sorted(team["aliases"], key=len, reverse=True))
         pattern = rf"(?<!{WORD})(?:{aliases})(?!{WORD})"
         for match in re.finditer(pattern, text, re.I):
@@ -126,11 +128,11 @@ def completion_title(text):
     return None
 
 
-def parse(text, now, reference_day=None):
+def parse(text, now, reference_day=None, *, catalog=TEAMS):
     text = clean(text).rstrip(".!?। ")
     parsed_time = deadline(text, now, reference_day)
     time_span = parsed_time.span
-    mentions = team_mentions(text)
+    mentions = team_mentions(text, catalog)
     teams = {candidate[0] for candidate in mentions}
     spans = [time_span] if time_span else []
     for _, start, end, _ in mentions:

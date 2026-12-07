@@ -1,10 +1,15 @@
 """Apply one intent to a conversation draft and its task records."""
+from dataclasses import dataclass
 from datetime import datetime
+from hmac import compare_digest
 import re
 from uuid import uuid4
 
+from fastapi import HTTPException
+
+from .auth import EventAccess
 from .deadline import NUMBER_WORDS, candidate_day, period_answer
-from .event import IST, LEGACY_EVENT_ID
+from .event import IST
 from .intent import Intent, classify
 from .parser import clean, parse, spoken_deadline, task_key, words
 from .replies import localized_team, read_query, reply, unknown
@@ -18,6 +23,16 @@ FIELD_LABELS = {
     "team": r"^(?:(?:(?:change|set)\s+)?(?:the\s+)?(?:team|assignee)(?:\s+(?:is|to|should be))?|team(?:\s+ko)?\s+(?:change karo|badlo)|(?:टीम|ज़िम्मेदार टीम)(?:\s+(?:है|बदलो|बदल दो)))\s+",
     "due_at": r"^(?:(?:(?:change|set)\s+)?(?:the\s+)?(?:deadline|time|due time)(?:\s+(?:is|to|should be))?|(?:deadline|time)(?:\s+ko)?\s+(?:change karo|badlo)|(?:समय सीमा|समय)(?:\s+(?:है|बदलो|बदल दो)))\s+",
 }
+
+
+@dataclass(frozen=True)
+class VoiceContext:
+    language: str
+    text: str
+    replace: bool
+    confirmation_id: str | None
+    access: EventAccess
+    teams: dict
 
 
 def make_draft(operation, phase="collecting", **values):
@@ -94,8 +109,9 @@ def task_id(text, allow_spoken_number=False):
     return None
 
 
-def targets(db, value, *, choices=(), exact_only=False, allow_spoken_number=False):
-    rows = Store.read_tasks(db, include_version=True)
+def targets(db, access, value, *, choices=(), exact_only=False, allow_spoken_number=False):
+    rows = Store.read_tasks(db, access.event_id, team_id=None if access.manager else access.team_id,
+                            include_version=True)
     if choices:
         allowed = {row["id"] for row in choices}
         rows = [row for row in rows if row["id"] in allowed]
@@ -111,14 +127,16 @@ def targets(db, value, *, choices=(), exact_only=False, allow_spoken_number=Fals
 
 
 def begin_task_action(db, turn, operation, value, now, previous=None):
-    matches = targets(db, value, choices=previous.get("choices", []) if previous else [],
+    matches = targets(db, turn.access, value, choices=previous.get("choices", []) if previous else [],
                       exact_only=bool(previous), allow_spoken_number=bool(previous))
     if operation == "complete":
         open_rows = [row for row in matches if row["status"] == "open"]
         if matches and not open_rows:
             return reply(turn, "info", "That task is already completed.", "वह काम पहले से पूरा है।",
                          "Woh task pehle se complete hai.")
-        matches = open_rows
+        matches = [row for row in open_rows if turn.access.may_complete(row["team"], row["assignee_user_id"])]
+        if open_rows and not matches:
+            raise HTTPException(403, "You cannot complete this task.")
     if len(matches) != 1:
         if previous and not matches:
             return unknown(turn, previous)
@@ -137,7 +155,7 @@ def begin_task_action(db, turn, operation, value, now, previous=None):
     return clarification(turn, draft, now) if operation == "edit" else confirmation(turn, draft, now)
 
 
-def update_fields(draft, value, now, *, full=False):
+def update_fields(draft, value, now, *, catalog, full=False):
     """Apply only an explicit command or a reply constrained by the current fields."""
     updated = {**draft, "phase": "collecting", "ready": False}
     options = draft.get("time_options", [])
@@ -160,7 +178,7 @@ def update_fields(draft, value, now, *, full=False):
                 return updated
             return None
 
-    parsed = parse(value, now, reference_day=candidate_day(options))
+    parsed = parse(value, now, reference_day=candidate_day(options), catalog=catalog)
     if not full and parsed.title:
         return None
     resolved = False
@@ -196,10 +214,10 @@ def review(turn, draft, now):
     return clarification(turn, draft, now)
 
 
-def duplicate(db, draft):
+def duplicate(db, event_id, draft):
     rows = db.execute("""SELECT id, title, due_at FROM tasks
                          WHERE event_id = ? AND deleted_at IS NULL AND assigned_team_id = ? AND id != ?""",
-                      (LEGACY_EVENT_ID, draft["team"], draft.get("task_id", 0)))
+                      (event_id, draft["team"], draft.get("task_id", 0)))
     due = datetime.fromisoformat(draft["due_at"]).astimezone(IST)
     return any(task_key(row["title"]) == task_key(draft["title"])
                and datetime.fromisoformat(row["due_at"]).astimezone(IST) == due for row in rows)
@@ -210,15 +228,20 @@ def apply_confirmation(db, turn, draft, now):
     operation = draft["operation"]
     moment = now.isoformat()
     identifier = draft.get("task_id")
+    access = turn.access
+    if operation != "complete" and not access.manager:
+        raise HTTPException(403, "Only an event manager can change this task.")
     if operation != "create":
         row = db.execute("""
-            SELECT version FROM tasks WHERE event_id = ? AND id = ? AND deleted_at IS NULL
-        """, (LEGACY_EVENT_ID, identifier)).fetchone()
+            SELECT version, assigned_team_id, assignee_user_id FROM tasks WHERE event_id = ? AND id = ? AND deleted_at IS NULL
+        """, (access.event_id, identifier)).fetchone()
         if row is None or row["version"] != draft["original"].get("version"):
             return reply(turn, "info", "That task changed. Please review it before trying again.",
                          "वह काम बदल चुका है। दोबारा निर्देश देने से पहले उसे देख लें।",
                          "Woh task badal gaya hai. Phir se command dene se pehle task dekh lijiye.")
-    if operation in {"create", "edit"} and duplicate(db, draft):
+        if operation == "complete" and not access.may_complete(row["assigned_team_id"], row["assignee_user_id"]):
+            raise HTTPException(403, "You cannot complete this task.")
+    if operation in {"create", "edit"} and duplicate(db, access.event_id, draft):
         return reply(turn, "info", "That task already exists with the same team and deadline.",
                      "उसी टीम और समय सीमा के साथ यह काम पहले से मौजूद है।",
                      "Isi team aur deadline ke saath yeh task pehle se hai.")
@@ -226,13 +249,13 @@ def apply_confirmation(db, turn, draft, now):
         cursor = db.execute("""
             INSERT INTO tasks (event_id, title, assigned_team_id, due_at, status, created_at)
             VALUES (?, ?, ?, ?, 'open', ?)
-        """, (LEGACY_EVENT_ID, title, draft["team"], draft["due_at"], moment))
-        Store.record_activity(db, LEGACY_EVENT_ID, cursor.lastrowid, "created", moment)
+        """, (access.event_id, title, draft["team"], draft["due_at"], moment))
+        Store.record_activity(db, access.event_id, cursor.lastrowid, "created", moment, actor_user_id=access.user_id)
         team = localized_team(turn, draft["team"])
         return reply(turn, "created", f'Assigned “{title}” to {team}.',
                      f'“{title}” {team} टीम को सौंप दिया।', f'“{title}” {team} team ko assign kar diya.')
     # The version check and task/activity writes share the same BEGIN IMMEDIATE transaction.
-    task_scope = (LEGACY_EVENT_ID, identifier)
+    task_scope = (access.event_id, identifier)
     if operation == "edit":
         db.execute("""
             UPDATE tasks SET title = ?, due_at = ?, assigned_team_id = ?,
@@ -240,21 +263,21 @@ def apply_confirmation(db, turn, draft, now):
                 version = version + 1
             WHERE event_id = ? AND id = ?
         """, (title, draft["due_at"], draft["team"], draft["team"], *task_scope))
-        Store.record_activity(db, LEGACY_EVENT_ID, identifier, "edited", moment)
+        Store.record_activity(db, access.event_id, identifier, "edited", moment, actor_user_id=access.user_id)
         return reply(turn, "edited", f'Saved changes to “{title}”.',
                      f'“{title}” में बदलाव सहेज दिए।', f'“{title}” ke changes save ho gaye.')
     if operation == "delete":
         db.execute("""
             UPDATE tasks SET deleted_at = ?, version = version + 1 WHERE event_id = ? AND id = ?
         """, (moment, *task_scope))
-        Store.record_activity(db, LEGACY_EVENT_ID, identifier, "deleted", moment)
+        Store.record_activity(db, access.event_id, identifier, "deleted", moment, actor_user_id=access.user_id)
         return reply(turn, "deleted", f'Deleted “{title}”.', f'“{title}” हटा दिया।', f'“{title}” delete kar diya.')
 
     db.execute("""
         UPDATE tasks SET status = 'completed', completed_at = ?, version = version + 1
         WHERE event_id = ? AND id = ?
     """, (moment, *task_scope))
-    Store.record_activity(db, LEGACY_EVENT_ID, identifier, "completed", moment)
+    Store.record_activity(db, access.event_id, identifier, "completed", moment, actor_user_id=access.user_id)
     return reply(turn, "completed", f'Marked “{title}” as completed.',
                  f'“{title}” पूरा दर्ज हो गया।', f'“{title}” complete mark ho gaya.')
 
@@ -264,6 +287,8 @@ def process_turn(db, turn, now, draft, instruction):
     if draft and "phase" not in draft:
         draft = None
     intent = instruction.intent
+    if intent in {Intent.CREATE, Intent.EDIT, Intent.DELETE} and not turn.access.manager:
+        raise HTTPException(403, "Only an event manager can create, edit or delete tasks.")
 
     if intent in QUERIES:
         return read_query(db, turn, instruction, now, draft)
@@ -272,7 +297,7 @@ def process_turn(db, turn, now, draft, instruction):
                      "रद्द कर दिया। अब आप क्या करना चाहेंगे?", "Cancel kar diya. Ab kya karna hai?")
     if intent == Intent.CONFIRM:
         if draft and draft["phase"] == "awaiting_confirmation":
-            if turn.confirmation_id and turn.confirmation_id != draft.get("confirmation_id"):
+            if not compare_digest(turn.confirmation_id or "", draft["confirmation_id"]):
                 return confirmation(turn, draft, now)
             return apply_confirmation(db, turn, draft, now)
         if draft:
@@ -287,23 +312,23 @@ def process_turn(db, turn, now, draft, instruction):
                          "Correct karne ke liye koi pending instruction nahi hai. Saved task badalne ke liye uska number bolkar edit maangiye.")
         if draft["operation"] not in {"create", "edit"}:
             return begin_task_action(db, turn, draft["operation"], instruction.value, now) if instruction.value else unknown(turn, draft)
-        replacement = classify(instruction.value)
+        replacement = classify(instruction.value, turn.teams.values())
         if replacement.intent == Intent.CREATE:
             base = make_draft("create") if draft["operation"] == "create" else draft
-            return review(turn, update_fields(base, replacement.value, now, full=True), now)
+            return review(turn, update_fields(base, replacement.value, now, catalog=turn.teams.values(), full=True), now)
         # A correction can begin with more than one cue, for example “actually, make it 6 PM”.
         candidates = [turn.text, instruction.value]
         if replacement.intent == Intent.CORRECT:
             candidates.append(replacement.value)
         for candidate in candidates:
-            if updated := update_fields(draft, candidate, now):
+            if updated := update_fields(draft, candidate, now, catalog=turn.teams.values()):
                 return review(turn, updated, now)
         return unknown(turn, draft)
 
     if intent == Intent.CREATE:
         if draft and not turn.replace:
             return confirmation(turn, draft, now) if draft["ready"] else clarification(turn, draft, now)
-        return review(turn, update_fields(make_draft("create"), instruction.value, now, full=True), now)
+        return review(turn, update_fields(make_draft("create"), instruction.value, now, catalog=turn.teams.values(), full=True), now)
 
     if intent in {Intent.COMPLETE, Intent.EDIT, Intent.DELETE}:
         if draft and not turn.replace:
@@ -313,7 +338,7 @@ def process_turn(db, turn, now, draft, instruction):
         return begin_task_action(db, turn, intent.value, instruction.value, now)
 
     if draft and draft["phase"] == "collecting":
-        if updated := update_fields(draft, turn.text, now):
+        if updated := update_fields(draft, turn.text, now, catalog=turn.teams.values()):
             return review(turn, updated, now)
     if draft and draft["phase"] == "awaiting_task":
         return begin_task_action(db, turn, draft["operation"], clean(turn.text).rstrip(".!?। "), now, previous=draft)

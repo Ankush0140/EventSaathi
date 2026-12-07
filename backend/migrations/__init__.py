@@ -125,7 +125,11 @@ def migrate_event_ownership(db, now, legacy):
     db.execute("DELETE FROM conversations")
 
 
-MIGRATIONS = (migrate_event_ownership,)
+def migrate_authentication(db, _now, _legacy):
+    execute_script(db, Path(__file__).with_name("0002_authentication.sql").read_text(encoding="utf-8"))
+
+
+MIGRATIONS = (migrate_event_ownership, migrate_authentication)
 LATEST_VERSION = len(MIGRATIONS)
 
 
@@ -137,6 +141,9 @@ def migration_state(db, allow_legacy):
     if legacy and not allow_legacy:
         raise ValueError("Round 2 database left untouched. Run python -m backend.migrate SOURCE DESTINATION "
                          "and start EventSaathi with EVENTSAATHI_DB pointing to the migrated copy.")
+    if 0 < version < LATEST_VERSION and not allow_legacy:
+        raise ValueError(f"Schema version {version} database left untouched. "
+                         "Run python -m backend.migrate SOURCE DESTINATION and use the copy.")
     return version, legacy
 
 

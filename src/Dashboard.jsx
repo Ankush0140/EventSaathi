@@ -52,7 +52,7 @@ export function Stats({ tasks }) {
   </div>;
 }
 
-export function Tasks({ tasks, teams, preview, onView, onAction }) {
+export function Tasks({ tasks, teams, preview, onView, onAction, manager }) {
   const [filter, setFilter] = useState('all');
   const filtered = tasks.filter(task => filter === 'all' || task.status === filter);
   const id = preview ? 'task-preview-title' : 'board-title';
@@ -80,10 +80,14 @@ export function Tasks({ tasks, teams, preview, onView, onAction }) {
               <Clock3 size={14} /> {dateLabel(task.due_at).split(' ').slice(0, 2).join(' ')} · {timeLabel(task.due_at)}
             </span>
             <span className="task-id">#{task.id}</span>
-            <button type="button" className="plain-action" aria-label={'Edit ' + task.title}
-              onClick={() => onAction('edit', task.id)}>Edit</button>
-            <button type="button" className="plain-action" aria-label={'Delete ' + task.title}
-              onClick={() => onAction('delete', task.id)}>Delete</button>
+            {manager && <>
+              <button type="button" className="plain-action" aria-label={'Edit ' + task.title}
+                onClick={() => onAction('edit', task.id)}>Edit</button>
+              <button type="button" className="plain-action" aria-label={'Delete ' + task.title}
+                onClick={() => onAction('delete', task.id)}>Delete</button>
+            </>}
+            {!manager && task.can_complete && <button type="button" className="plain-action"
+              aria-label={'Complete ' + task.title} onClick={() => onAction('complete', task.id)}>Complete</button>}
           </div>
         </article>;
       })}

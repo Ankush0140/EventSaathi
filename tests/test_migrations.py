@@ -4,10 +4,9 @@ import json
 import sqlite3
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import authorized_client
 
 from backend.event import IST, ITINERARY, LEGACY_EVENT_ID, TEAMS, seed
-from backend.main import create_app
 from backend.migrate import create_migrated_copy
 from backend.migrations import LATEST_VERSION, ROUND2_SCHEMA, migrate
 from backend.store import Store
@@ -91,7 +90,7 @@ def test_migration_preserves_tasks_activity_and_original_database(legacy_path, t
         assert original.execute("PRAGMA user_version").fetchone()[0] == 0
     assert legacy_path.read_bytes() == original_bytes
 
-    with TestClient(create_app(target, lambda: NOW)) as client:
+    with authorized_client(target, lambda: NOW) as client:
         dashboard = client.get("/api/dashboard").json()
         assert 2 not in {task["id"] for task in dashboard["tasks"]}
         assert next(task for task in dashboard["tasks"] if task["id"] == 41)["team"] == "custom-team"
@@ -115,16 +114,22 @@ def test_migrations_can_run_again_without_reseeding_or_rewriting(tmp_path, legac
 
 
 def test_version_and_sequence_advance_for_existing_voice_actions(fresh_store):
-    with TestClient(create_app(fresh_store.path, lambda: NOW)) as client:
+    with authorized_client(fresh_store.path, lambda: NOW) as client:
+        confirmation = None
+
         def turn(text, count):
+            nonlocal confirmation
             response = client.post("/api/conversation", json={
                 "session_id": "phase-one-version-test",
                 "request_id": f"phase-one-turn-{count}",
                 "text": text,
                 "language": "en",
+                "confirmation_id": confirmation if text == "Yes" else None,
             })
             assert response.status_code == 200
-            return response.json()["kind"]
+            result = response.json()
+            confirmation = (result.get("draft") or {}).get("confirmation_id")
+            return result["kind"]
 
         operations = [
             ("Edit task one", "clarify"),
@@ -152,7 +157,7 @@ def test_multiple_events_enforce_team_ownership_and_activity_scope(fresh_store):
                        [("production", "Production"), ("remote-only", "Remote only")])
         db.executemany("INSERT INTO users (id, username, display_name, password_hash) VALUES (?,?,?,?)",
                        [(i, f"account{i}", f"Account {i}", "test-only-hash") for i in range(1, 4)])
-        membership = "INSERT INTO event_memberships VALUES (?, ?, 'member', ?)"
+        membership = "INSERT INTO event_memberships (event_id,user_id,role,team_id) VALUES (?, ?, 'member', ?)"
         db.executemany(membership, [(1, 1, "production"), (2, 2, "production"), (1, 3, "technical")])
         insert_task = """
             INSERT INTO tasks (id,event_id,title,assigned_team_id,assignee_user_id,due_at,status,created_at)
