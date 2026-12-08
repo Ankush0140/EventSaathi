@@ -1,6 +1,6 @@
 """Apply one intent to a conversation draft and its task records."""
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from hmac import compare_digest
 import re
 from uuid import uuid4
@@ -8,12 +8,12 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from .auth import EventAccess
-from .coordination import IssueInput, create_issue, task_alerts, update_status
+from .coordination import IssueInput, create_issue, delete_task, task_alerts, update_status
 from .deadline import NUMBER_WORDS, candidate_day, period_answer
 from .event import IST
 from .intent import Intent, classify
 from .parser import clean, parse, spoken_deadline, task_key, team_mentions, words
-from .replies import localized_team, read_query, reply, unknown
+from .replies import assignment_suggestion, localized_team, read_query, reply, unknown
 from .store import Store
 
 QUERIES = {Intent.PENDING, Intent.COMPLETED, Intent.PROGRESS, Intent.ITINERARY, Intent.MY_PENDING, Intent.OVERDUE, Intent.BRIEFING}
@@ -81,6 +81,15 @@ def confirmation(turn, draft, now):
 def clarification(turn, draft, now):
     if draft["operation"] == "report_issue":
         return review_issue(turn, draft, "", now)
+    if draft.get("date_error"):
+        return reply(turn, "clarify", "I couldn’t use that calendar date. Say the deadline with a valid date and time, for example 12 December at 5 PM.",
+                     "यह तारीख़ समझ नहीं आई। सही तारीख़ और समय बताइए, जैसे 12 दिसंबर शाम 5 बजे।",
+                     "Yeh date samajh nahi aayi. Sahi date aur time bataiye, jaise 12 December shaam 5 baje.", draft)
+    if draft.get("calendar_day") and not draft.get("due_at") and not draft.get("time_options"):
+        day = date.fromisoformat(draft["calendar_day"]).strftime("%d %b %Y")
+        return reply(turn, "clarify", f"What time on {day}? Include AM or PM.",
+                     f"{day} को कितने बजे? सुबह या शाम भी बताइए।",
+                     f"{day} ko kitne baje? Subah ya shaam bhi batayein.", draft)
     if options := draft.get("time_options"):
         en = [spoken_deadline(t, now, "en") for t in options]
         hi = [spoken_deadline(t, now, "hi") for t in options]
@@ -93,6 +102,11 @@ def clarification(turn, draft, now):
         return reply(turn, "clarify", "Please say the exact task name or task number." + suffix,
                      "काम का पूरा नाम या नंबर बताइए।" + suffix,
                      "Task ka poora naam ya task number boliye." + suffix, draft)
+
+    if draft.get("title") and draft.get("team") and not draft.get("due_at"):
+        title = draft["title"]
+        return reply(turn, "clarify", f'What is the deadline for “{title}”?',
+                     f'“{title}” की समय सीमा कब है?', f'“{title}” ki deadline kab hai?', draft)
 
     fields = [
         ("title", "the task name (say ‘task name is…’)", "काम का नाम (कहें ‘काम का नाम है…’)", "task ka naam (boliye ‘kaam ka naam hai…’)"),
@@ -175,12 +189,12 @@ def begin_task_action(db, turn, operation, value, now, previous=None):
     return clarification(turn, draft, now) if operation == "edit" else confirmation(turn, draft, now)
 
 
-def update_fields(draft, value, now, *, catalog, full=False):
+def update_fields(draft, value, now, *, catalog, full=False, explicit_only=False):
     """Apply only an explicit command or a reply constrained by the current fields."""
     updated = {**draft, "phase": "collecting", "ready": False}
     options = draft.get("time_options", [])
     value = clean(value).strip(" ,.!?।")
-    if options and (chosen := period_answer(value, options, now)):
+    if not draft.get("date_error") and options and (chosen := period_answer(value, options, now)):
         updated["due_at"] = chosen
         updated.pop("time_options", None)
         return updated
@@ -198,8 +212,13 @@ def update_fields(draft, value, now, *, catalog, full=False):
                 return updated
             return None
 
-    parsed = parse(value, now, reference_day=candidate_day(options), catalog=catalog)
-    if not full and parsed.title:
+    if explicit_only and field is None:
+        return None
+    reference = candidate_day(options)
+    if draft.get("calendar_day"):
+        reference = date.fromisoformat(draft["calendar_day"])
+    parsed = parse(value, now, reference_day=reference, catalog=catalog)
+    if not full and parsed.title and field != "due_at":
         return None
     resolved = False
     if full and parsed.title:
@@ -213,7 +232,27 @@ def update_fields(draft, value, now, *, catalog, full=False):
             updated["team"] = parsed.team
             updated.pop("team_conflict", None)
         resolved = True
+    if field != "team" and parsed.date_error:
+        updated["date_error"] = True
+        for key in ("due_at", "time_options", "calendar_day"):
+            updated.pop(key, None)
+        return updated
+    if field != "team" and parsed.calendar_day:
+        updated["calendar_day"] = parsed.calendar_day.isoformat()
+        updated.pop("date_error", None)
+        if not (parsed.due_at or parsed.time_options):
+            if draft.get("due_at"):
+                previous = datetime.fromisoformat(draft["due_at"]).astimezone(IST).time()
+                updated["due_at"] = datetime.combine(parsed.calendar_day, previous, IST).isoformat()
+            else:
+                updated.pop("time_options", None)
+            return updated
+    if field != "team" and parsed.has_day and (parsed.due_at or parsed.time_options):
+        updated.pop("date_error", None)
+        updated["calendar_day"] = (parsed.due_at or parsed.time_options[0])[:10]
     if field != "team" and (parsed.due_at or parsed.time_options):
+        if updated.get("date_error"):
+            return updated
         if parsed.due_at:
             updated["due_at"] = parsed.due_at
             updated.pop("time_options", None)
@@ -300,10 +339,7 @@ def apply_confirmation(db, turn, draft, now):
         return reply(turn, "edited", f'Saved changes to “{title}”.',
                      f'“{title}” में बदलाव सहेज दिए।', f'“{title}” ke changes save ho gaye.')
     if operation == "delete":
-        db.execute("""
-            UPDATE tasks SET deleted_at = ?, version = version + 1 WHERE event_id = ? AND id = ?
-        """, (moment, *task_scope))
-        Store.record_activity(db, access.event_id, identifier, "deleted", moment, actor_user_id=access.user_id)
+        delete_task(db, access, row, now)
         return reply(turn, "deleted", f'Deleted “{title}”.', f'“{title}” हटा दिया।', f'“{title}” delete kar diya.')
 
     update_status(db, access, row, "completed" if operation == "complete" else "in_progress", now)
@@ -413,9 +449,15 @@ def process_turn(db, turn, now, draft, instruction):
             return confirmation(turn, draft, now) if draft["ready"] else clarification(turn, draft, now)
         return begin_task_action(db, turn, intent.value, instruction.value, now)
 
+    if draft and draft["phase"] == "collecting" and draft["operation"] == "report_issue":
+        return review_issue(turn, draft, turn.text, now)
+    if intent == Intent.UNKNOWN and (suggestion := assignment_suggestion(turn, now)):
+        # A plain “yes” to this guidance must not confirm a previous, unrelated proposal.
+        return suggestion
+    if draft and draft["ready"] and draft["operation"] in {"create", "edit"}:
+        if updated := update_fields(draft, turn.text, now, catalog=turn.teams.values(), explicit_only=True):
+            return review(turn, updated, now)
     if draft and draft["phase"] == "collecting":
-        if draft["operation"] == "report_issue":
-            return review_issue(turn, draft, turn.text, now)
         if updated := update_fields(draft, turn.text, now, catalog=turn.teams.values()):
             return review(turn, updated, now)
     if draft and draft["phase"] == "awaiting_task":

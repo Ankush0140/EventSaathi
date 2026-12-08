@@ -18,13 +18,14 @@ export function bindRecognition(recognizer, {
   onStart, onPartial, onEnd, onError, onRaw, onRecognitionError, onRelease,
 }) {
   const finals = new Map();
+  const alternateSegments = new Map();
   let displayed = '';
   let ended = false;
 
-  function finish(text) {
+  function finish(text, alternatives = []) {
     if (ended) return;
     ended = true;
-    onEnd(text);
+    onEnd(text, alternatives);
   }
 
   recognizer.onstart = () => { if (!ended) onStart(); };
@@ -35,8 +36,11 @@ export function bindRecognition(recognizer, {
     Array.from(event.results).forEach((result, index) => {
       const text = result[0]?.transcript?.trim();
       if (!text) return;
-      if (result.isFinal) finals.set(index, text);
-      else if (!finals.has(index)) interim.set(index, text);
+      if (result.isFinal) {
+        finals.set(index, text);
+        alternateSegments.set(index, Array.from(result).slice(1, 3)
+          .map(alternative => alternative?.transcript?.trim()).filter(Boolean));
+      } else if (!finals.has(index)) interim.set(index, text);
     });
     const text = joinSegments(new Map([...finals, ...interim]));
     if (text !== displayed) {
@@ -60,7 +64,17 @@ export function bindRecognition(recognizer, {
     finish('');
   };
   recognizer.onend = () => {
-    finish(joinSegments(finals));
+    if (!ended) {
+      const primary = joinSegments(finals);
+      const alternatives = new Set();
+      for (const [index, candidates] of alternateSegments) {
+        for (const text of candidates) {
+          const alternate = joinSegments(new Map(finals).set(index, text));
+          if (alternate !== primary) alternatives.add(alternate);
+        }
+      }
+      finish(primary, [...alternatives].slice(0, 2));
+    }
     onRelease?.();
   };
 }
@@ -87,7 +101,8 @@ export function createRecognitionController(Recognition, callbacks, timers = glo
     const { recognizer } = run;
     recognizer.onstart = recognizer.onresult = recognizer.onerror = recognizer.onend = recognizer.onnomatch = null;
     callbacks.onPhase('idle');
-    if (!run.discard) callbacks.onEnd(run.text);
+    if (run.emptyOnRelease) callbacks.onEnd('');
+    else if (!run.discard) callbacks.onEnd(run.text, run.alternatives);
   }
 
   function report(error, message, locale) {
@@ -108,7 +123,7 @@ export function createRecognitionController(Recognition, callbacks, timers = glo
   function start(locale) {
     if (active) return false;
     callbacks.onDiagnostic({
-      requestedLocale: locale, instanceLocale: '', activeLocale: '', raw: '',
+      requestedLocale: locale, instanceLocale: '', activeLocale: '', raw: '', final: '',
       error: '', browserMessage: '',
     });
     callbacks.onPartial('');
@@ -118,6 +133,11 @@ export function createRecognitionController(Recognition, callbacks, timers = glo
       recognizer.lang = locale;
       recognizer.interimResults = true;
       recognizer.continuous = false;
+      try {
+        if ('maxAlternatives' in recognizer) recognizer.maxAlternatives = 3;
+      } catch {
+        // Some engines do not allow changing this optional setting.
+      }
       callbacks.onDiagnostic({ instanceLocale: recognizer.lang });
     } catch (error) {
       report(error.name, error.message, '');
@@ -129,9 +149,12 @@ export function createRecognitionController(Recognition, callbacks, timers = glo
     bindRecognition(recognizer, {
       onStart: () => {
         if (active !== run || run.discard) return;
-        timers.clearTimeout(run.timer);
         callbacks.onDiagnostic({ activeLocale: recognizer.lang });
         callbacks.onPhase('listening');
+        arm(run, 18, () => {
+          report('listening-timeout', 'Listening time elapsed.', recognizer.lang);
+          stop();
+        });
       },
       onPartial: text => { if (active === run && !run.discard) callbacks.onPartial(text); },
       onRaw: raw => { if (active === run && !run.discard) callbacks.onDiagnostic({ raw }); },
@@ -140,14 +163,16 @@ export function createRecognitionController(Recognition, callbacks, timers = glo
         report(error, message, recognizer.lang);
         callbacks.onPhase('stopping');
         arm(run, 2, () => {
-          callbacks.onError('The browser did not release the microphone. Please try again.');
+          if (error === 'no-speech' || error === 'no-match') run.emptyOnRelease = true;
+          else callbacks.onError('The browser did not release the microphone. Please try again.');
           abort(run);
         });
       },
       onError: message => { if (active === run && !run.discard) callbacks.onError(message); },
-      onEnd: text => {
+      onEnd: (text, alternatives) => {
         if (active !== run || run.discard) return;
         run.text = text;
+        run.alternatives = alternatives;
         callbacks.onDiagnostic({ final: text || '' });
       },
       onRelease: () => release(run),
@@ -169,25 +194,26 @@ export function createRecognitionController(Recognition, callbacks, timers = glo
     }
   }
 
+  function stop() {
+    if (!active || active.discard) return;
+    const run = active;
+    callbacks.onPhase('stopping');
+    arm(run, 3, () => {
+      report('end-timeout', 'No browser end event was received.', run.recognizer.lang);
+      callbacks.onError('The microphone did not finish. Try again or type below.');
+      abort(run);
+    });
+    try {
+      run.recognizer.stop();
+    } catch (error) {
+      report(error.name, error.message, run.recognizer.lang);
+      callbacks.onError('Could not stop the microphone cleanly. Please try again.');
+      abort(run);
+    }
+  }
+
   return {
-    start,
-    stop() {
-      if (!active || active.discard) return;
-      const run = active;
-      callbacks.onPhase('stopping');
-      arm(run, 3, () => {
-        report('end-timeout', 'No browser end event was received.', run.recognizer.lang);
-        callbacks.onError('The microphone did not finish. Try again or type below.');
-        abort(run);
-      });
-      try {
-        run.recognizer.stop();
-      } catch (error) {
-        report(error.name, error.message, run.recognizer.lang);
-        callbacks.onError('Could not stop the microphone cleanly. Please try again.');
-        abort(run);
-      }
-    },
+    start, stop,
     abort() { if (active && !active.discard) abort(active); },
     dispose() {
       if (!active) return;
@@ -227,8 +253,8 @@ export function useSpeech({ language, locale, onPartial, onFinal, onEmpty, onErr
     onPartial: text => callbacks.current.onPartial(text),
     onError: message => callbacks.current.onError(message),
     onDiagnostic: details => callbacks.current.onDiagnostic?.(details),
-    onEnd: text => {
-      if (text) callbacks.current.onFinal(text);
+    onEnd: (text, alternatives) => {
+      if (text) callbacks.current.onFinal(text, alternatives);
       else {
         callbacks.current.onPartial('');
         if (text === '') callbacks.current.onEmpty();

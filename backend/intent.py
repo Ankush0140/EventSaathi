@@ -5,7 +5,7 @@ import re
 
 from .deadline import WORD
 from .event import TEAMS
-from .parser import NO, clean, completion_title, is_confirmation, team_mentions, words
+from .parser import HINDI_ASSIGNMENT, NO, clean, completion_title, is_confirmation, team_mentions, words
 
 
 class Intent(StrEnum):
@@ -50,7 +50,7 @@ ITINERARY = bounded(r"itinerary|schedule|agenda|run of show|karyakram|कार�
 
 CREATE_PREFIX = re.compile(
     rf"^(?:(?:please|कृपया|can you|could you)\s+)?(?:assign(?:\s|$)|(?:create|add|schedule|make)\s+(?:(?:a|an|new)\s+)*(?:task|assignment)(?!{WORD})"
-    rf"|set up a task\b|(?:(?:एक|नया)\s+)*(?:टास्क|कार्य|काम)\s+(?:बनाओ|बनाइए|जोड़ो|जोड़ें|असाइन करो)"
+    rf"|set up a task\b|(?:असाइन करो|असाइन कर दो|सौंप दो)(?!{WORD})|(?:(?:एक|नया)\s+)*(?:टास्क|कार्य|काम)\s+(?:बनाओ|बनाइए|जोड़ो|जोड़ें|असाइन करो)"
     rf"|(?:(?:ek|naya)\s+)*(?:task|kaam)\s+(?:banao|bana do|jodo))",
     re.I,
 )
@@ -115,7 +115,7 @@ def classify(text, catalog=TEAMS):
     if match := MANAGEMENT_PREFIX.fullmatch(raw) or MANAGEMENT_SUFFIX.fullmatch(raw):
         intent = Intent.DELETE if words(match["action"]) in DELETE_WORDS else Intent.EDIT
         return Instruction(intent, match["target"].strip())
-    if CREATE_PREFIX.match(raw) or (
+    if CREATE_PREFIX.match(raw) or re.search(HINDI_ASSIGNMENT, raw) or (
         re.search(CREATE_SUFFIX, raw, re.I) and (re.search(TEAM_CUE, normalized) or re.search(TASKS, normalized) or team_mentions(raw, catalog))
     ):
         return Instruction(Intent.CREATE, raw)

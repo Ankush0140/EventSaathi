@@ -17,14 +17,24 @@ ExecutionStatus = Literal["pending", "in_progress", "completed"]
 class TaskUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: int = Field(ge=1)
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    team_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    assignee_user_id: int | None = Field(default=None, gt=0)
     status: ExecutionStatus | None = None
     priority: Priority | None = None
     due_at: datetime | None = None
 
     @model_validator(mode="after")
     def check_fields(self):
-        if not (self.status or self.priority or self.due_at):
+        fields = self.model_fields_set - {"version", "assignee_user_id"}
+        if not (fields or "assignee_user_id" in self.model_fields_set):
             raise ValueError("Provide at least one task change.")
+        if any(getattr(self, field) is None for field in fields):
+            raise ValueError("Task details cannot be null.")
+        if self.title is not None:
+            self.title = self.title.strip()
+            if not self.title:
+                raise ValueError("Enter a task name.")
         if self.due_at and self.due_at.utcoffset() is None:
             raise ValueError("Deadline must include a time zone.")
         return self
@@ -71,6 +81,17 @@ def verify_version(task, version):
         raise HTTPException(409, "That task changed. Reload the latest version and review your changes.")
 
 
+def validate_assignment(db, event_id, team_id, assignee):
+    if not db.execute("SELECT 1 FROM teams WHERE event_id=? AND id=?", (event_id, team_id)).fetchone():
+        raise HTTPException(404, "Team not found in this event.")
+    if assignee is not None and not db.execute("""
+        SELECT 1 FROM event_memberships m JOIN users u ON u.id=m.user_id
+        WHERE m.event_id=? AND m.user_id=? AND m.team_id=? AND m.role='member'
+          AND m.revoked_at IS NULL AND u.disabled_at IS NULL
+    """, (event_id, assignee, team_id)).fetchone():
+        raise HTTPException(422, "Assignee must be an active member of this event and team.")
+
+
 def task_alerts(db, event_id, task_id, moment, previous=None):
     current = db.execute("SELECT * FROM tasks WHERE event_id=? AND id=?", (event_id, task_id)).fetchone()
     scope = f'task:{task_id}:{current["version"]}'
@@ -102,6 +123,17 @@ def update_status(db, access, task, status, now):
                 access.event_id, task["id"]))
     Store.record_activity(db, access.event_id, task["id"], "completed" if completed else "edited",
                           moment, actor_user_id=access.user_id, detail=None if completed else status)
+    if completed:
+        audience = recipients(db, access.event_id) | recipients(db, access.event_id, task["assigned_team_id"],
+                                                                 task["assignee_user_id"])
+        notify(db, access.event_id, audience - {access.user_id}, f'task:{task["id"]}:{task["version"] + 1}:completed',
+               f'Task “{task["title"]}” was completed.', moment)
+
+
+def delete_task(db, access, task, now):
+    db.execute("UPDATE tasks SET deleted_at=?,version=version+1 WHERE event_id=? AND id=?",
+               (now.isoformat(), access.event_id, task["id"]))
+    Store.record_activity(db, access.event_id, task["id"], "deleted", now.isoformat(), actor_user_id=access.user_id)
 
 
 def create_issue(db, access, details, now):
@@ -132,28 +164,52 @@ def coordination_routes(store, auth, clock):
             user, _ = auth.identify(db, request, now, write=True)
             access = event_access(db, event_id, user["id"])
             access.require_writable()
-            if (details.priority or details.due_at) and not access.manager:
-                raise HTTPException(403, "Only a manager can change task priority or deadline.")
+            fields = details.model_fields_set - {"version", "status"}
+            if fields and not access.manager:
+                raise HTTPException(403, "Only a manager can edit task details or assignment.")
             task = read_task(db, access, task_id)
             if not access.may_complete(task["assigned_team_id"], task["assignee_user_id"]):
                 raise HTTPException(403, "You cannot update this task.")
             verify_version(task, details.version)
+            team = details.team_id or task["assigned_team_id"]
+            assignee = task["assignee_user_id"] if team == task["assigned_team_id"] else None
+            if "assignee_user_id" in fields:
+                assignee = details.assignee_user_id
+            assignment_changed = (team, assignee) != (task["assigned_team_id"], task["assignee_user_id"])
+            if assignment_changed:
+                validate_assignment(db, event_id, team, assignee)
             status = "in_progress" if task["in_progress"] else "completed" if task["status"] == "completed" else "pending"
-            changed = details.status is not None and details.status != status
-            if changed:
-                update_status(db, access, task, details.status, now)
+            status_changed = details.status is not None and details.status != status
             deadline = details.due_at.astimezone(IST).isoformat() if details.due_at else task["due_at"]
-            priority = details.priority or task["priority"]
-            for field, update, label in (("due_at", deadline, "deadline_changed"), ("priority", priority, "priority_changed")):
-                if update == task[field]:
-                    continue
-                db.execute(f"UPDATE tasks SET {field}=?,version=version+? WHERE event_id=? AND id=?",
-                           (update, int(not changed), event_id, task_id))
-                Store.record_activity(db, event_id, task_id, "edited", now.isoformat(), actor_user_id=access.user_id, detail=label)
-                changed = True
-            if changed:
+            values = {"title": details.title or task["title"], "due_at": deadline, "priority": details.priority or task["priority"]}
+            labels = {"title": "edited", "due_at": "deadline_changed", "priority": "priority_changed"}
+            actions = [labels[field] for field, value in values.items() if value != task[field]]
+            if assignment_changed:
+                actions.append("reassigned")
+            if actions:
+                db.execute("""UPDATE tasks SET title=?,due_at=?,priority=?,assigned_team_id=?,assignee_user_id=?,
+                              version=version+? WHERE event_id=? AND id=?""",
+                           (*values.values(), team, assignee, int(not status_changed), event_id, task_id))
+                for label in actions:
+                    Store.record_activity(db, event_id, task_id, "edited", now.isoformat(), actor_user_id=access.user_id, detail=label)
+            if status_changed:
+                current = read_task(db, access, task_id) if actions else task
+                update_status(db, access, current, details.status, now)
+            if actions:
                 task_alerts(db, event_id, task_id, now.isoformat(), task)
-            return {"id": task_id, "version": task["version"] + int(changed)}
+            return {"id": task_id, "version": task["version"] + int(bool(actions) or status_changed)}
+
+    @router.delete("/{event_id}/tasks/{task_id}")
+    def remove_task(event_id: int, task_id: int, request: Request, version: int):
+        now = clock()
+        with store.connect(write=True) as db:
+            user, _ = auth.identify(db, request, now, write=True)
+            access = event_access(db, event_id, user["id"], manager=True)
+            access.require_writable()
+            task = read_task(db, access, task_id)
+            verify_version(task, version)
+            delete_task(db, access, task, now)
+        return {"id": task_id, "version": version + 1}
 
     @router.post("/{event_id}/notifications/{item_id}/read")
     def mark_read(event_id: int, item_id: int, request: Request):

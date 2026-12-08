@@ -317,3 +317,13 @@ h1, h2, h3, p { margin: 0; }
   .task-meta { row-gap: 6px; }
   .task-card { padding: 10px; }
 }
+
+
+.task-dialog { width: min(94vw, 630px); max-height: 88vh; overflow-y: auto; margin: auto; }
+.task-dialog::backdrop { background: rgb(36 18 59 / .45); }
+.task-dialog h2, .task-dialog > p { margin-bottom: 12px; }
+
+
+.command-suggestions { margin: 10px 0; display: grid; gap: 5px; }
+.command-suggestions p { font-size: .85rem; }
+.command-suggestions button { text-align: left; overflow-wrap: anywhere; }

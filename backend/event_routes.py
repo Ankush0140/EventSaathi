@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .auth import digest, event_access, new_token, timestamp, username_key
-from .coordination import read_task, task_alerts, verify_version
+from .coordination import read_task, task_alerts, validate_assignment, verify_version
 from .parser import clean
 from .store import Store
 
@@ -196,13 +196,7 @@ def event_routes(store, auth, clock):
         now = clock()
         with store.connect(write=True) as db:
             actor = access(db, request, event_id, now, manager=True, write=True)
-            require_team(db, event_id, assignment.team_id)
-            if assignment.assignee_user_id is not None and not db.execute("""
-                SELECT 1 FROM event_memberships JOIN users ON users.id = event_memberships.user_id
-                WHERE event_id = ? AND user_id = ? AND team_id = ? AND role='member'
-                  AND revoked_at IS NULL AND users.disabled_at IS NULL
-            """, (event_id, assignment.assignee_user_id, assignment.team_id)).fetchone():
-                raise HTTPException(422, "Assignee must be an active member of this event and team.")
+            validate_assignment(db, event_id, assignment.team_id, assignment.assignee_user_id)
             row = read_task(db, actor, task_id)
             verify_version(row, assignment.version)
             if (row["assigned_team_id"], row["assignee_user_id"]) == (assignment.team_id, assignment.assignee_user_id):

@@ -8,7 +8,7 @@ import { AccountGate, EnrollmentCode } from './Auth';
 import { MyEvents } from './MyEvents';
 import { ItineraryManagement, TeamManagement } from './Management';
 import { createDashboardSync, myTasks } from './sync';
-import { Issues, Notifications, TaskEditor } from './Coordination';
+import { Issues, Notifications, TaskDialog } from './Coordination';
 import { Assistant } from './Assistant';
 import { Activity, Hero, Itinerary, Stats, Tasks, Teams } from './Dashboard';
 import './style.css';
@@ -65,7 +65,8 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
   const [syncStatus, setSyncStatus] = useState(navigator.onLine ? 'connecting' : 'offline');
   const [lastSync, setLastSync] = useState(null);
   const [loadError, setLoadError] = useState('');
-  const [editingTask, setEditingTask] = useState(null);
+  const [manualAction, setManualAction] = useState(null);
+  const [taskNotice, setTaskNotice] = useState('');
   const [help, setHelp] = useState(false);
   const [taskAction, setTaskAction] = useState(null);
   const poll = useRef(null);
@@ -128,8 +129,9 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
     window.scrollTo({ top: 0 });
   }
 
-  function requestTaskAction(operation, taskId) {
-    instruct(operation === 'start' ? 'Mark task #' + taskId + ' as in progress' : operation + ' task #' + taskId);
+  function requestTaskAction(operation, task) {
+    setTaskNotice('');
+    setManualAction({ operation, task });
   }
 
   function instruct(text) {
@@ -183,6 +185,10 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
         {(error || switchError) && <span role="alert">{error || switchError}</span>}
       </div>
       <main className="content">
+        {taskNotice && <p className="notice" role="status">{taskNotice}</p>}
+        {manualAction && <TaskDialog action={manualAction} teams={teamMap} assignees={data?.available_assignees || []}
+          request={request} refresh={refresh} onClose={() => setManualAction(null)}
+          onSaved={message => { setTaskNotice(message); setManualAction(null); }} />}
         {data?.event.status === 'archived' && <p className="notice" role="status">This event is archived. Tasks and itinerary are available for viewing.</p>}
         {help && <section className="panel help-panel" aria-label="Command help">
           <div><h2>Voice commands</h2>{manager && writable && <p>{example}</p>}
@@ -198,7 +204,7 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
           <Stats tasks={tasks} />
           <div className="workspace-grid">
             <Assistant taskAction={taskAction} request={request} onSwitch={changeEvent} voiceNotice={voiceNotice}
-              workspaceId={workspaceId} onUpdate={() => poll.current?.refresh(true)} />
+              workspaceId={workspaceId} taskSnapshot={data && tasks} writable={writable} onUpdate={() => poll.current?.refresh(true)} />
             <Tasks tasks={taskView} teams={teamMap} manager={manager && writable} onAction={writable ? requestTaskAction : undefined} preview onView={() => navigate('tasks')} />
           </div>
           <div className="overview-secondary">
@@ -208,10 +214,8 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
           <Activity items={data?.activity || []} teams={teamMap} />
         </div>
         {section === 'tasks' && <>
-          {editingTask && writable && manager && <TaskEditor key={editingTask.id + ':' + editingTask.version} task={editingTask}
-            teams={teamMap} assignees={data.available_assignees} request={request} refresh={refresh} onClose={() => setEditingTask(null)} />}
           <Tasks tasks={taskView} title={manager ? 'Task board' : 'My Tasks'} teams={teamMap} manager={manager && writable}
-            onManage={manager && writable ? setEditingTask : undefined} onAction={writable ? requestTaskAction : undefined} />
+            onAction={writable ? requestTaskAction : undefined} />
         </>}
         {section === 'notifications' && <Notifications items={data?.notifications || []} unread={data?.unread_count || 0} request={request} />}
         {section === 'issues' && <Issues items={data?.issues || []} teams={teamMap} request={request} writable={writable}

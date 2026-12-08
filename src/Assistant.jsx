@@ -2,20 +2,24 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Mic, SendHorizontal, Sparkles, Square, Volume2, VolumeX, X } from 'lucide-react';
 import { example } from './api';
 import { languages, useSpeech } from './speech';
+import { draftAfterReply, taskProposalIsStale } from './proposals';
 
 const voiceCopy = {
   en: {
     greeting: 'Ask for pending tasks, event progress or today’s schedule, or tell me what to assign.',
+    suggestion: 'Open in transcript to review',
     repeat: 'I didn’t hear anything. Please repeat your command.',
     phase: { idle: 'Tap to speak', starting: 'Starting microphone…', listening: 'Listening…', stopping: 'Processing speech…', speaking: 'Speaking…', processing: 'Processing command…' },
   },
   hi: {
     greeting: 'बाकी काम, इवेंट की प्रगति या आज का कार्यक्रम पूछिए। आप कोई काम सौंप भी सकते हैं।',
+    suggestion: 'जाँचने के लिए ट्रांसक्रिप्ट में खोलें',
     repeat: 'कुछ सुनाई नहीं दिया। कृपया अपना निर्देश फिर से बोलें।',
     phase: { idle: 'बोलने के लिए दबाएँ', starting: 'माइक चालू हो रहा है…', listening: 'सुन रहा हूँ…', stopping: 'आवाज़ समझ रहा हूँ…', speaking: 'जवाब दे रहा हूँ…', processing: 'निर्देश समझ रहा हूँ…' },
   },
   hinglish: {
     greeting: 'Pending tasks, event progress ya aaj ka schedule poochhiye, ya batayein kaunsa task assign karna hai.',
+    suggestion: 'Review ke liye transcript mein kholiye',
     repeat: 'Kuch sunai nahi diya. Please apni command phir se boliye.',
     phase: { idle: 'Tap to speak', starting: 'Mic start ho raha hai…', listening: 'Listening…', stopping: 'Speech process ho rahi hai…', speaking: 'Speaking…', processing: 'Command process ho rahi hai…' },
   },
@@ -23,6 +27,7 @@ const voiceCopy = {
 
 const speechChoices = {
   hinglish: { mode: 'hinglish', locale: languages.hinglish.recognition, label: 'Hinglish' },
+  'hinglish-en': { mode: 'hinglish', locale: 'en-IN', label: 'Hinglish (English recognition)' },
   hi: { mode: 'hi', locale: languages.hi.recognition, label: 'Hindi' },
   en: { mode: 'en', locale: languages.en.recognition, label: 'English (India)' },
   'en-US': { mode: 'en', locale: 'en-US', label: 'English (US)' },
@@ -54,7 +59,7 @@ function VoiceDiagnostics({ locale, phase, capture, delivery }) {
   </details>;
 }
 
-export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, voiceNotice, workspaceId }) {
+export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, voiceNotice, workspaceId, taskSnapshot, writable }) {
   const [speechChoice, setSpeechChoice] = useState(voiceNotice?.speechChoice || 'hinglish');
   const { mode: language, locale } = speechChoices[speechChoice];
   const debugVoice = new URLSearchParams(window.location.search).get('voiceDebug') === '1';
@@ -62,6 +67,8 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
   const [delivery, setDelivery] = useState({});
   const [muted, setMuted] = useState(Boolean(voiceNotice?.muted));
   const [transcript, setTranscript] = useState('');
+  const [interim, setInterim] = useState('');
+  const [alternatives, setAlternatives] = useState([]);
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState(null);
   const [status, setStatus] = useState('');
@@ -81,8 +88,13 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
   const voice = useSpeech({
     language, locale,
     onDiagnostic: debugVoice ? details => setCapture(previous => ({ ...previous, ...details })) : undefined,
-    onPartial: setTranscript,
-    onFinal: text => submit(text, { fromVoice: true }),
+    onPartial: setInterim,
+    onFinal: (text, options) => {
+      setAlternatives(options || []);
+      setInterim('');
+      setTranscript(text);
+      void submit(text, { fromVoice: true });
+    },
     onEmpty: () => {
       setStatus(copy.repeat);
       setMessages(previous => [...previous, { role: 'assistant', message: copy.repeat }]);
@@ -103,6 +115,13 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
     setDraft(null);
     if (!voiceNotice.muted) voice.speak(voiceNotice.spoken || voiceNotice.message);
   }, [voiceNotice]);
+  useEffect(() => {
+    if (locked.current || retry || !taskProposalIsStale(draft, taskSnapshot, writable)) return;
+    // Invalidate only the local proposal. The server independently checks its original task version.
+    setDraft(null);
+    setStatus('This proposal is out of date. Review the current task before trying again.');
+  }, [taskSnapshot, writable]);
+
   const recording = ['starting', 'listening', 'stopping'].includes(voice.phase);
   const speaking = voice.phase === 'speaking';
   const inputDisabled = recording || speaking || busy || Boolean(retry);
@@ -130,6 +149,7 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
     if (debugVoice) setDelivery({ source: fromVoice ? 'Voice' : 'Text', submitted: text, backend: 'Sending' });
     setBusy(true);
     setStatus('');
+    if (!fromVoice) setAlternatives([]);
     if (!resend) setMessages(previous => [...previous, { role: 'user', message: text }]);
     const controller = new AbortController();
     sender.current = controller;
@@ -138,6 +158,8 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
     try {
       answer = await eventApi('conversation', 'POST', request, controller.signal);
     } catch (error) {
+      locked.current = false;
+      if (mounted.current) setBusy(false);
       if (!mounted.current || error.status === 401) return;
       if (debugVoice) setDelivery(previous => ({ ...previous, backend: 'Request failed' }));
       if (error.status && error.status < 500) {
@@ -152,47 +174,41 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
     } finally {
       window.clearTimeout(timeout);
       sender.current = null;
-      if (!answer?.switch_event_id || !onSwitch) {
-        locked.current = false;
-        if (mounted.current) setBusy(false);
-      }
     }
-    if (!mounted.current) return;
+    try {
+      if (!mounted.current) return;
 
-    if (debugVoice) setDelivery(previous => ({
-      ...previous, backend: 'Response received', received: answer.diagnostics?.received_text,
-      language: answer.diagnostics?.language, intent: answer.intent,
-    }));
-    setRetry(null);
-    if (answer.switch_event_id && onSwitch) {
-      try {
+      if (debugVoice) setDelivery(previous => ({
+        ...previous, backend: 'Response received', received: answer.diagnostics?.received_text,
+        language: answer.diagnostics?.language, intent: answer.intent,
+      }));
+      setRetry(null);
+      if (answer.switch_event_id && onSwitch) {
+        setDraft(null);
         await onSwitch(answer.switch_event_id, { ...answer, speechChoice, muted });
         return;
-      } catch (error) {
-        if (mounted.current) setStatus(error.message);
-        return;
-      } finally {
-        locked.current = false;
-        if (mounted.current) setBusy(false);
       }
+      setDraft(current => draftAfterReply(current, answer));
+      setMessages(previous => [...previous, { role: 'assistant', message: answer.message, spoken: answer.spoken, kind: answer.kind, suggestions: answer.suggestions }]);
+      if (['created', 'completed', 'edited', 'deleted', 'started', 'issue_reported'].includes(answer.kind)) onUpdate(answer.dashboard);
+      const needsReply = ['confirm', 'clarify'].includes(answer.kind);
+      const continueVoice = fromVoice && needsReply ? voice.start : undefined;
+      if (muted) continueVoice?.();
+      else voice.speak(answer.spoken || answer.message, continueVoice);
+    } catch (error) {
+      if (mounted.current) setStatus(error.message);
+    } finally {
+      locked.current = false;
+      if (mounted.current) setBusy(false);
     }
-    if (!answer.keep_draft) setDraft(answer.draft);
-    setMessages(previous => [...previous, { role: 'assistant', message: answer.message, spoken: answer.spoken, kind: answer.kind }]);
-    if (['created', 'completed', 'edited', 'deleted', 'started', 'issue_reported'].includes(answer.kind)) onUpdate(answer.dashboard);
-    const needsReply = ['confirm', 'clarify', 'unknown'].includes(answer.kind);
-    const continueVoice = fromVoice && needsReply ? voice.start : undefined;
-    if (muted) continueVoice?.();
-    else voice.speak(answer.spoken || answer.message, continueVoice);
   }
 
   function changeSpeechChoice(choice) {
     if (choice === speechChoice || locked.current || retry) return;
     voice.reset();
-    session.current = crypto.randomUUID();
-    setDraft(null);
-    setTranscript('');
+    setInterim('');
+    setAlternatives([]);
     setStatus('');
-    setMessages([]);
     setCapture({});
     setDelivery({});
     setSpeechChoice(choice);
@@ -201,6 +217,10 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
   const phaseLabel = copy.phase[busy ? 'processing' : voice.phase];
   const history = [{ role: 'assistant', message: copy.greeting }, ...messages];
   const lastReply = [...history].reverse().find(item => item.role === 'assistant');
+  const suggestions = [...new Set([...(lastReply.suggestions || []),
+    ...(['suggestion', 'unknown', 'clarify', 'confirm'].includes(lastReply.kind) ? alternatives : [])])]
+    .filter(text => text && text.length <= 500);
+
 
   return <section ref={panel} className="assistant panel" aria-labelledby="assistant-title">
     <div className="panel-heading">
@@ -226,6 +246,7 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
           if (recording) voice.stop();
           else {
             setStatus('');
+            setAlternatives([]);
             voice.start();
           }
         }}>
@@ -256,6 +277,11 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
       <button type="button" onClick={() => submit('cancel')} disabled={inputDisabled}><X size={15} /> Cancel</button>
       {draft.ready && <button type="button" className="confirm-button" onClick={() => submit('yes')} disabled={inputDisabled}><Check size={16} /> Confirm</button>}
     </div>}
+    {suggestions.length > 0 && <div className="command-suggestions">
+      <p>{copy.suggestion}</p>
+      {suggestions.map(text => <button key={text} className="plain-action" type="button" disabled={inputDisabled}
+        onClick={() => { setTranscript(text); field.current?.focus(); }}>{text}</button>)}
+    </div>}
     <form className="transcript" onSubmit={event => {
       event.preventDefault();
       submit(transcript, { replace: Boolean(draft?.ready) });
@@ -266,14 +292,14 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
           field.current?.focus();
         }}>Try an example</button></div>
       <div className="type-box">
-        <textarea ref={field} rows="2" maxLength="500" id="transcript" value={transcript}
+        <textarea ref={field} rows="2" maxLength="500" id="transcript" value={recording ? interim : transcript}
           aria-describedby="transcript-help" placeholder="Type a command or edit what you said…"
           onChange={event => setTranscript(event.target.value)} disabled={inputDisabled} />
         <button type="submit" className="send-button" disabled={inputDisabled || !transcript.trim()}
           aria-label={draft?.ready ? 'Send edited command' : 'Send command'}><SendHorizontal size={19} /></button>
       </div>
       <p id="transcript-help" className="transcript-help">{draft?.ready
-        ? 'To correct the draft, edit the full command and send it again.'
+        ? 'Edit the full command, or say “task name is…” or “change the deadline to…” before confirming.'
         : 'Try “Mark sound check as complete” to update a task.'}</p>
     </form>
   </section>;

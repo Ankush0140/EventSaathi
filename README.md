@@ -4,6 +4,10 @@
 
 A voice-first event operations desk for **Wispr × Scaler – India Runs on Voice**. EventSaathi helps event planners, vendors, and freelancers coordinate on-ground work for the livelihoods and small business theme.
 
+## Round 3 Phase 4.1 review
+
+Task-card actions open manual forms or confirmations. The assistant remains available for separately initiated voice commands and supports explicit Kolkata calendar deadlines. See the [stabilization findings, Docker rebuild and manual review guide](docs/PHASE4_1.md).
+
 ## Round 3 Phase 4 review
 
 The event workspace now syncs shared tasks, personal assignments, notifications and execution issues. Team members can start or complete eligible tasks from **My Tasks** or through the assistant. See the [Phase 4 setup, migration and two-account walkthrough](docs/PHASE4.md).

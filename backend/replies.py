@@ -1,9 +1,10 @@
 """Localized conversation and database-backed readouts."""
 from datetime import datetime
+import re
 
 from .event import IST
-from .intent import Intent
-from .parser import spoken_deadline
+from .intent import NON_INSTRUCTION, TEAM_CUE, Intent
+from .parser import clean, parse, spoken_deadline, team_mentions, words
 from .store import Store
 
 
@@ -27,6 +28,52 @@ def unknown(turn, draft):
         "यह निर्देश समझ नहीं आया। आप बाकी या पूरे काम, इवेंट की प्रगति या आज का कार्यक्रम पूछ सकते हैं। काम सौंपने, पूरा करने, बदलने या हटाने का निर्देश भी दे सकते हैं। फिर से बोलिए।",
         "Yeh command samajh nahi aayi. Pending ya completed tasks, event progress ya aaj ka schedule poochhiye. Task assign, complete, edit ya delete bhi kar sakte hain. Phir se boliye.",
         draft,
+    )
+
+
+MISHEARD_ASSIGN = (
+    re.compile(r"^(?:i['’]?ll|i will)\s+find(?=\s|$)", re.I),
+    re.compile(r"(?:^|\s)शॉप\s+दो$", re.I),
+)
+
+
+def assignment_suggestion(turn, now):
+    if not turn.access.manager or turn.access.status == "archived":
+        return None
+    raw = clean(turn.text).strip(" .,!?।")
+    normalized = words(raw)
+    if not normalized or NON_INSTRUCTION.search(normalized):
+        return None
+    mismatch = next((pattern for pattern in MISHEARD_ASSIGN if pattern.search(raw)), None)
+    candidate = mismatch.sub("", raw).strip(" ,:") if mismatch else raw
+    parsed = parse(candidate, now, catalog=turn.teams.values())
+    has_team_cue = re.search(TEAM_CUE, normalized) or any(
+        explicit for _, _, _, explicit in team_mentions(candidate, turn.teams.values())
+    )
+    if not mismatch and not (has_team_cue and parsed.team and parsed.title and parsed.due_at):
+        return None
+
+    if parsed.title and parsed.team and parsed.due_at:
+        title = re.sub(r"\s+(?:का|की|के)\s+काम$", "", parsed.title)
+        team = localized_team(turn, parsed.team)
+        date = datetime.fromisoformat(parsed.due_at).astimezone(IST)
+        clock = f"{date:%Y-%m-%d} at {date.hour % 12 or 12}:{date.minute:02d} {'AM' if date.hour < 12 else 'PM'}"
+        suggestion = choose(turn, f"Assign {title} to {team} by {clock}",
+                            f"{team} को {title} का काम {clock} तक सौंप दो",
+                            f"{title} {team} ko {clock} tak assign karo")
+    elif parsed.title or parsed.team:
+        # Keep spoken date text so an incomplete or invalid deadline still needs clarification.
+        suggestion = choose(turn, f"Assign {candidate}", f"{candidate} असाइन करो", f"Assign {candidate}")
+    else:
+        suggestion = choose(turn, "Assign a task", "काम बनाओ", "Naya task banao")
+    if len(suggestion) > 500:
+        return None
+    return reply(
+        turn, "suggestion",
+        "Did you mean to assign a task? Open the suggested wording in the transcript, check the details, and send it when ready.",
+        "क्या आप कोई काम सौंपना चाहते थे? सुझाव को ट्रांसक्रिप्ट में खोलें, विवरण जाँचें और फिर भेजें।",
+        "Kya aap task assign karna chahte the? Suggestion transcript mein kholiye, details check kijiye aur phir bhejiye.",
+        suggestions=[suggestion],
     )
 
 

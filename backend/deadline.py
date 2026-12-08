@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 import re
 
+from .calendar_date import calendar_date
 from .event import IST, demo_time
 
 NUMBER_WORDS = {
@@ -49,6 +50,9 @@ class Deadline:
     span: tuple[int, int] | None = None
     due_at: str | None = None
     options: tuple[str, ...] = ()
+    date_span: tuple[int, int] | None = None
+    calendar_day: date | None = None
+    date_error: bool = False
 
 
 def day_part_period(part, hour):
@@ -59,7 +63,7 @@ def day_part_period(part, hour):
     return "pm"
 
 
-def deadline(text, now, reference_day=None):
+def clock_deadline(text, today, reference_day=None, explicit_day=None):
     for pattern in TIME_PATTERNS:
         match = re.search(pattern, text, re.I)
         if not match:
@@ -72,13 +76,12 @@ def deadline(text, now, reference_day=None):
             return Deadline(match.span())
 
         day_match = re.search(DATE_WORD, match[0], re.I) or re.search(DATE_WORD, text, re.I)
-        today = now.astimezone(IST).date()
         part_today = any(
             re.fullmatch(LOCAL_DAY_PART, part, re.I)
             for part in (parts.get("part"), parts.get("after")) if part
         )
-        day = today if day_match or part_today else reference_day or today
-        if day_match and day_match[0].lower() in {"tomorrow", "kal", "कल"}:
+        day = explicit_day or (today if day_match or part_today else reference_day or today)
+        if not explicit_day and day_match and day_match[0].lower() in {"tomorrow", "kal", "कल"}:
             day += timedelta(days=1)
 
         markers = [parts[key] for key in ("period", "late_period") if parts.get(key)]
@@ -95,7 +98,7 @@ def deadline(text, now, reference_day=None):
             return Deadline(match.span(), demo_time(day, hour, minute).isoformat())
         hour %= 12
         if hints:
-            if hints[0] == "am" and any(re.fullmatch(NIGHT, part, re.I) for part in day_parts):
+            if not explicit_day and hints[0] == "am" and any(re.fullmatch(NIGHT, part, re.I) for part in day_parts):
                 day += timedelta(days=1)
             hour += 12 if hints[0] == "pm" else 0
             return Deadline(match.span(), demo_time(day, hour, minute).isoformat())
@@ -103,6 +106,22 @@ def deadline(text, now, reference_day=None):
             demo_time(day, candidate, minute).isoformat() for candidate in (hour, hour + 12)
         ))
     return Deadline()
+
+
+def deadline(text, now, reference_day=None):
+    today = now.astimezone(IST).date()
+    span, day, error = calendar_date(text, today)
+    masked = text if span is None else text[:span[0]] + " " * (span[1] - span[0]) + text[span[1]:]
+    # Recognize a bare time after the date was masked without shifting the original offsets.
+    stripped = masked.strip()
+    offset = len(masked) - len(masked.lstrip())
+    clock = clock_deadline(stripped, today, reference_day, day)
+    clock_span = tuple(position + offset for position in clock.span) if clock.span else None
+    if day and re.search(DATE_WORD, masked, re.I):
+        relative = re.search(DATE_WORD, masked, re.I)[0].lower()
+        relative_day = today + timedelta(days=int(relative in {"tomorrow", "kal", "कल"}))
+        error = day != relative_day
+    return Deadline(clock_span, None if error else clock.due_at, () if error else clock.options, span, day, error)
 
 
 def period_answer(text, options, now):

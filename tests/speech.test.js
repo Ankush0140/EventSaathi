@@ -129,10 +129,12 @@ function lifecycle() {
   const instances = [];
   const pending = new Map();
   const submitted = [];
+  const alternatives = [];
+  const errors = [];
   const diagnostics = {};
   let phase = 'idle';
   const Native = class {
-    constructor() { instances.push(this); }
+    constructor() { this.maxAlternatives = 1; instances.push(this); }
     start() { this.localeAtStart = this.lang; }
     abort() { this.aborted = true; }
     stop() { this.stopped = true; }
@@ -140,15 +142,15 @@ function lifecycle() {
   const controller = createRecognitionController(Native, {
     onPhase: value => { phase = value; },
     onPartial() {},
-    onError() {},
+    onError: message => errors.push(message),
     onDiagnostic: value => Object.assign(diagnostics, value),
-    onEnd: value => submitted.push(value),
+    onEnd: (value, options) => { submitted.push(value); alternatives.push(options || []); },
   }, {
     setTimeout(callback) { const id = Symbol(); pending.set(id, callback); return id; },
     clearTimeout(id) { pending.delete(id); },
   });
   return {
-    controller, instances, submitted, diagnostics,
+    controller, instances, submitted, diagnostics, alternatives, errors,
     currentPhase: () => phase,
     expire() { const callback = [...pending.values()][0]; assert.ok(callback); callback(); },
   };
@@ -219,4 +221,71 @@ test('a missing native start or stop event releases the microphone without submi
   expire();
   assert.equal(controller.busy, false);
   assert.deepEqual(submitted, []);
+});
+
+
+test('a started microphone has a listening limit and accepts a fresh later capture', () => {
+  const { controller, instances, submitted, diagnostics, expire } = lifecycle();
+  controller.start('hi-IN');
+  instances[0].onstart();
+  expire();
+  assert.equal(diagnostics.error, 'listening-timeout');
+  assert.equal(instances[0].stopped, true);
+  instances[0].onend();
+  assert.deepEqual(submitted, ['']);
+  assert.equal(controller.start('en-IN'), true);
+  instances[1].onstart();
+  emitText(instances[1], 'Haan kar do', true);
+  instances[1].onend();
+  assert.deepEqual(submitted, ['', 'Haan kar do']);
+});
+
+test('no-speech without a native end recovers as empty exactly once', () => {
+  const { controller, instances, submitted, expire } = lifecycle();
+  controller.start('hi-IN');
+  const stalled = instances[0];
+  stalled.onstart();
+  stalled.onerror({ error: 'no-speech' });
+  expire();
+  assert.equal(stalled.aborted, true);
+  expire();
+  assert.equal(controller.busy, false);
+  assert.deepEqual(submitted, ['']);
+});
+
+
+test('browser alternatives remain review options and only the top final transcript is delivered', () => {
+  const { controller, instances, submitted, alternatives } = lifecycle();
+  assert.equal(controller.start('en-IN'), true);
+  const recognizer = instances[0];
+  assert.equal(recognizer.maxAlternatives, 3);
+  recognizer.onstart();
+  const result = Object.assign([
+    { transcript: "I'll find flowers" }, { transcript: 'Assign flowers' }, { transcript: 'Assign flower setup' },
+  ], { isFinal: true });
+  recognizer.onresult({ results: [result] });
+  recognizer.onend();
+  assert.deepEqual(submitted, ["I'll find flowers"]);
+  assert.deepEqual(alternatives, [['Assign flowers', 'Assign flower setup']]);
+});
+
+test('denied permission releases the microphone and blocks old transcripts when reopening', () => {
+  const { controller, instances, submitted, alternatives, errors } = lifecycle();
+  assert.equal(controller.start('hi-IN'), true);
+  const previous = instances[0];
+  previous.onstart();
+  emitText(previous, 'हाँ', true);
+  const delayedEnd = previous.onend;
+  previous.onerror({ error: 'not-allowed' });
+  assert.match(errors[0], /access was denied/);
+  assert.equal(controller.start('en-IN'), false);
+  previous.onend();
+  assert.equal(controller.start('en-IN'), true);
+  delayedEnd();
+  const current = instances[1];
+  current.onstart();
+  emitText(current, 'Assign flowers', true);
+  current.onend();
+  assert.deepEqual(submitted, [null, 'Assign flowers']);
+  assert.deepEqual(alternatives, [[], []]);
 });

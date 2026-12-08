@@ -12,7 +12,7 @@ from .event import LEGACY_EVENT_ID
 from .event_management import LEGACY_WORKSPACE, WORKSPACE_PATTERN
 from .event_voice import event_reference, handle_event_reference
 from .intent import classify
-from .replies import read_query
+from .replies import read_query, reply
 
 DRAFT_TTL = 15 * 60
 RECEIPT_TTL = 8 * 60 * 60
@@ -136,13 +136,23 @@ def voice_routes(store, auth, clock):
             receipt = db.execute(f"""
                 SELECT request_hash, response, context FROM scoped_receipts WHERE {SCOPE_SQL} AND request_id = ?
             """, (*scope, turn.request_id)).fetchone()
+            row = db.execute(f"SELECT draft, context FROM scoped_conversations WHERE {SCOPE_SQL}", scope).fetchone()
+            draft = json.loads(row["draft"]) if row and row["context"] == access.context else None
             if receipt:
                 if receipt["request_hash"] != request_hash or receipt["context"] != access.context:
                     raise HTTPException(409, "This request must be retried with a new request ID.")
                 response = json.loads(receipt["response"])
+                if draft and response["draft"] == draft and draft.get("original", {}).get("version"):
+                    current = db.execute("SELECT version FROM tasks WHERE event_id=? AND id=? AND deleted_at IS NULL",
+                                         (event_id, draft["task_id"])).fetchone()
+                    if current is None or current["version"] != draft["original"]["version"]:
+                        draft = None
+                        save_draft(db, scope, access.context, None, instant, turn.workspace_id)
+                if response["draft"] is not None and response["draft"] != draft:
+                    return add_diagnostics(reply(turn, "info", "This proposal is no longer current. Review the current instruction.",
+                        "यह प्रस्ताव अब मान्य नहीं है। वर्तमान निर्देश देखें।",
+                        "Yeh proposal ab active nahi hai. Current instruction dekhiye.", draft), turn)
             else:
-                row = db.execute(f"SELECT draft, context FROM scoped_conversations WHERE {SCOPE_SQL}", scope).fetchone()
-                draft = json.loads(row["draft"]) if row and row["context"] == access.context else None
                 teams = store.team_catalog(db, event_id)
                 instruction = classify(turn.text, teams.values())
                 name = db.execute("SELECT name FROM events WHERE id=?", (event_id,)).fetchone()[0]

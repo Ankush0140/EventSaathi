@@ -54,7 +54,7 @@ export function Stats({ tasks }) {
   </div>;
 }
 
-export function Tasks({ tasks, teams, preview, title = 'Task board', onView, onAction, onManage, manager }) {
+export function Tasks({ tasks, teams, preview, title = 'Task board', onView, onAction, manager }) {
   const [filter, setFilter] = useState('all');
   const [teamFilter, setTeamFilter] = useState('');
   const [assignee, setAssignee] = useState('');
@@ -99,17 +99,16 @@ export function Tasks({ tasks, teams, preview, title = 'Task board', onView, onA
             {task.assignee_name && <span>{task.assignee_name}</span>}
             <span className={'execution-priority ' + task.priority}>{task.priority}</span>
             {isOverdue(task) && <span className="overdue-label">Overdue</span>}
-            {onManage && <button className="plain-action" type="button" onClick={() => onManage(task)}>Manage</button>}
             {manager && <>
               <button type="button" className="plain-action" aria-label={'Edit ' + task.title}
-                onClick={() => onAction('edit', task.id)}>Edit</button>
+                onClick={() => onAction('edit', task)}>Edit</button>
               <button type="button" className="plain-action" aria-label={'Delete ' + task.title}
-                onClick={() => onAction('delete', task.id)}>Delete</button>
+                onClick={() => onAction('delete', task)}>Delete</button>
             </>}
-            {!manager && onAction && task.can_complete && task.status === 'open' && <button type="button" className="plain-action"
-              aria-label={'Start ' + task.title} onClick={() => onAction('start', task.id)}>Start</button>}
-            {!manager && onAction && task.can_complete && <button type="button" className="plain-action"
-              aria-label={'Complete ' + task.title} onClick={() => onAction('complete', task.id)}>Complete</button>}
+            {onAction && (manager || task.can_complete) && task.status === 'open' && <button type="button" className="plain-action"
+              aria-label={'Start ' + task.title} onClick={() => onAction('start', task)}>Start</button>}
+            {onAction && !complete && (manager || task.can_complete) && <button type="button" className="plain-action"
+              aria-label={'Complete ' + task.title} onClick={() => onAction('complete', task)}>Complete</button>}
           </div>
         </article>;
       })}
