@@ -111,11 +111,11 @@ export function Notifications({ items, unread, request }) {
     }
   }
   return <section className="panel info-panel management-panel">
-    <h2>Notifications · {unread} unread</h2>
+    <h2>Notifications <span className="event-status" aria-live="polite">{unread} unread</span></h2>
     {error && <p role="alert">{error}</p>}
     {!items.length && <p>No notifications for this event.</p>}
-    <ul className="management-list">{items.map(item => <li key={item.id}>
-      <div><strong>{item.message}</strong><p>{dateLabel(item.created_at)} · {timeLabel(item.created_at)} IST</p></div>
+    <ul className="management-list">{items.map(item => <li className={item.read_at ? '' : 'notification-unread'} key={item.id}>
+      <div>{!item.read_at && <span className="sr-only">Unread. </span>}<strong>{item.message}</strong><p>{dateLabel(item.created_at)} · {timeLabel(item.created_at)} IST</p></div>
       {!item.read_at && <button className="plain-action" onClick={() => mark(item.id)}>Mark as read</button>}
     </li>)}</ul>
   </section>;
@@ -163,7 +163,8 @@ export function Issues({ items, teams, request, writable, manager, memberTeam, o
     {!items.length && <p>No execution issues to show.</p>}
     <ul className="management-list">{items.map(item => <li key={item.id}>
       <div><strong>{item.title}</strong><p>{item.description}</p>
-        <p>{item.status} · {item.priority} · {item.reporter}{item.team_id ? ' · ' + (teams[item.team_id]?.name || item.team_id) : ''}</p>
+        <p className="issue-meta"><span className={'event-status ' + (item.status === 'open' ? 'upcoming' : 'completed')}>{item.status}</span>
+          <span className={'execution-priority ' + item.priority}>{item.priority}</span> · {item.reporter}{item.team_id ? ' · ' + (teams[item.team_id]?.name || item.team_id) : ''}</p>
         <p>{dateLabel(item.created_at)} · {timeLabel(item.created_at)} IST</p>
         {item.resolver && <p>Resolved by {item.resolver} · {dateLabel(item.resolved_at)} · {timeLabel(item.resolved_at)} IST</p>}</div>
       {manager && writable && item.status === 'open' && <button className="plain-action"

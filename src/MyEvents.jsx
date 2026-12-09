@@ -7,13 +7,15 @@ const empty = { name: '', category: 'other', venue: '', city: '', start_date: ''
 
 function EventForm({ event, save, close, pending }) {
   const values = event || empty;
-  return <section className="panel info-panel management-panel">
+  const form = React.useRef(null);
+  useEffect(() => { form.current?.scrollIntoView({ block: 'start' }); }, []);
+  return <section ref={form} className="panel info-panel management-panel event-editor">
     <h2>{event ? 'Edit event' : 'Create event'}</h2>
     <form className="management-form" onSubmit={submit => {
       submit.preventDefault();
       void save(Object.fromEntries(new FormData(submit.currentTarget)));
     }}>
-      <label>Name<input name="name" required maxLength={80} defaultValue={values.name} /></label>
+      <label>Event name<input autoFocus name="name" required maxLength={80} defaultValue={values.name} /></label>
       <label>Category<select name="category" defaultValue={values.category}>{categories.map(value =>
         <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}</select></label>
       <label>Venue<input name="venue" required maxLength={80} defaultValue={values.venue} /></label>
@@ -84,7 +86,7 @@ export function MyEvents({ session, accountRequest, changeEvent, logout, error }
       <div className="management-actions"><span>{session.user.display_name}</span>
         <button className="plain-action" onClick={logout}>Sign out</button></div>
     </header>
-    <div className="event-home-title"><h1>My Events</h1>
+    <div className="event-home-title"><div><h1>My Events</h1><p>Open an event or manage upcoming work.</p></div>
       {canCreate && <button className="identity-primary" onClick={() => setForm('create')}>Create event</button>}</div>
     {error && <p className="notice" role="alert">{error}</p>}
     {feedback && <p className="notice" role="status">{feedback}</p>}
@@ -110,14 +112,17 @@ export function MyEvents({ session, accountRequest, changeEvent, logout, error }
             : <div className="event-grid">{visible.map(event => {
               const progress = progressPercent(event);
               return <article className="panel event-card" key={event.id}>
-                <div className="event-card-heading"><span className="event-category">{event.category}</span><span className="event-status">{event.status}</span></div>
+                <div className="event-card-heading"><span className="event-category">{event.category}</span><span className={'event-status ' + event.status}>{event.status}</span></div>
                 <h2>{event.name}</h2>
                 <p><MapPin size={16} />{event.venue}, {event.city}</p>
                 <p><CalendarDays size={16} />{dateLabel(event.start_date)}{event.end_date !== event.start_date ? ' – ' + dateLabel(event.end_date) : ''}</p>
                 {event.description && <p className="event-description">{event.description}</p>}
                 <label className="event-progress">Task progress <strong>{progress}%</strong>
                   <progress value={progress} max={100} /></label>
-                <p>{event.pending_count} pending · {event.assigned_team_count} assigned teams</p>
+                <dl className="event-counts">
+                  <div><dt>Pending tasks</dt><dd>{event.pending_count}</dd></div>
+                  <div><dt>Assigned teams</dt><dd>{event.assigned_team_count}</dd></div>
+                </dl>
                 <div className="management-actions">
                   <button className="identity-primary" disabled={busy} onClick={() => act(() => changeEvent(event.id))}>Open event</button>
                   {event.role === 'manager' && <button className="plain-action" onClick={() => setForm(event)}>Edit</button>}

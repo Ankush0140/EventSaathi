@@ -1,0 +1,51 @@
+# Standalone private HTTPS profile. Start it with a separate Compose project.
+services:
+  eventsaathi:
+    build: .
+    environment:
+      EVENTSAATHI_AUTH_MODE: https
+    command: ["python", "-m", "uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "3000", "--proxy-headers", "--forwarded-allow-ips", "172.30.238.2"]
+    networks:
+      backend:
+        ipv4_address: 172.30.238.3
+    volumes:
+      - eventsaathi-https-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+      start_period: 10s
+  proxy:
+    image: caddy:2.10-alpine
+    environment:
+      EVENTSAATHI_HTTPS_HOST: ${EVENTSAATHI_HTTPS_HOST:?Set the DNS name or IP address from the certificate SAN}
+    ports:
+      - "${EVENTSAATHI_HTTPS_BIND:-127.0.0.1}:443:443"
+    volumes:
+      - type: bind
+        source: ./deploy/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${EVENTSAATHI_TLS_DIR:?Set the path to your TLS certificate directory}
+        target: /certs
+        read_only: true
+        bind: {create_host_path: false}
+    networks:
+      edge: {}
+      backend:
+        ipv4_address: 172.30.238.2
+    depends_on:
+      eventsaathi:
+        condition: service_healthy
+networks:
+  edge: {}
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.238.0/28
+volumes:
+  eventsaathi-https-data:

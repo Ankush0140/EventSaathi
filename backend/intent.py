@@ -14,6 +14,7 @@ class Intent(StrEnum):
     START = "start"
     ISSUE = "report_issue"
     MY_PENDING = "my_pending"
+    TASK_LIST = "list_tasks"
     OVERDUE = "overdue"
     BRIEFING = "briefing"
     PENDING = "list_pending"
@@ -34,6 +35,8 @@ class Instruction:
     value: str = ""
     today: bool = False
     priority: str = "normal"
+    team_ids: tuple[str, ...] | None = None
+    personal: bool = False
 
 
 def bounded(pattern):
@@ -55,7 +58,8 @@ CREATE_PREFIX = re.compile(
     re.I,
 )
 CREATE_SUFFIX = bounded(r"assign karo|assign kar do|asign karo|asain karo|saunp do|saump do|असाइन करो|असाइन कर दो|असाइन करना है|सौंप दो|सौंप दें|सौंपो")
-TEAM_CUE = bounded(r"team|crew|टीम|दल")
+TEAM_CUE = bounded(r"teams?|crews?|टीम|दल")
+PERSONAL = bounded(r"my|mere|mera|meri|मेरे|मेरा|मेरी")
 PROGRESS_QUESTION = bounded(r"कितना काम (?:पूरा )?हुआ|kitna kaam (?:poora |pura )?hua|how much (?:of the )?work is done")
 
 CORRECT = re.compile(
@@ -94,6 +98,34 @@ ISSUE_PREFIX = re.compile(r"^(?:please )?report (?:(?:an?|the) )?(?:(urgent|high
 ISSUE_SUFFIX = re.compile(r"(?:[ ,:]|^)(?:(urgent|high|normal|low) )?(?:issue report karo|इश्यू रिपोर्ट करो|समस्या दर्ज करो)$", re.I)
 
 
+# Interpret query cues without altering task titles, event names, or deadline text.
+QUERY_WORD_ALIASES = {
+    "शो": "show", "लिस्ट": "list", "चेक": "check", "टास्क": "task", "टास्क्स": "tasks",
+    "पेंडिंग": "pending", "पेन्डिंग": "pending",
+    "कम्प्लीटेड": "completed", "कंप्लीटेड": "completed", "कम्पलीटेड": "completed", "कंपलीटेड": "completed",
+    "इवेंट": "event", "इवेन्ट": "event", "प्रोग्रेस": "progress",
+    "शेड्यूल": "schedule", "शेडूल": "schedule",
+}
+
+
+def task_list_instruction(raw, normalized, catalog, today):
+    matches = tuple(sorted({team for team, *_ in team_mentions(raw, catalog)}))
+    team_ids = matches if matches or re.search(TEAM_CUE, normalized) else None
+    personal = bool(re.search(PERSONAL, normalized))
+    if re.search(bounded(r"overdue|late|ओवरड्यू|देर वाले"), normalized):
+        return Instruction(Intent.OVERDUE, today=today, team_ids=team_ids, personal=personal)
+    if re.search(PENDING, normalized):
+        return Instruction(Intent.MY_PENDING if personal else Intent.PENDING, today=today, team_ids=team_ids)
+    if re.search(COMPLETED, normalized):
+        return Instruction(Intent.COMPLETED, today=today, team_ids=team_ids, personal=personal)
+    if re.search(PROGRESS, normalized):
+        return Instruction(Intent.PROGRESS)
+    remainder = re.sub(rf"{READ}|{TASKS}|{TODAY}|{PERSONAL}", " ", normalized)
+    if team_ids is None and set(remainder.split()) - {"please", "me", "all", "the", "s", "कृपया", "के", "का", "की"}:
+        team_ids = ()
+    return Instruction(Intent.TASK_LIST, today=today, team_ids=team_ids, personal=personal)
+
+
 def classify(text, catalog=TEAMS):
     raw = clean(text).strip(" .,!?।")
     normalized = words(raw)
@@ -120,24 +152,19 @@ def classify(text, catalog=TEAMS):
     ):
         return Instruction(Intent.CREATE, raw)
 
+    normalized = " ".join(QUERY_WORD_ALIASES.get(word, word) for word in normalized.split())
     is_query = bool(re.search(READ, normalized) or SHORT_QUERY.fullmatch(normalized) or re.search(PROGRESS_QUESTION, normalized))
     if is_query:
         today = bool(re.search(TODAY, normalized))
         if re.search(bounded(r"briefing|brief|ब्रीफिंग"), normalized):
             return Instruction(Intent.BRIEFING, today=True)
         if re.search(TASKS, normalized):
-            if re.search(bounded(r"overdue|late|ओवरड्यू|देर वाले"), normalized):
-                return Instruction(Intent.OVERDUE, today=today)
-            if re.search(PENDING, normalized):
-                own = re.search(bounded(r"my|mere|mera|meri|मेरे|मेरा|मेरी"), normalized)
-                return Instruction(Intent.MY_PENDING if own else Intent.PENDING, today=today)
-            if re.search(COMPLETED, normalized):
-                return Instruction(Intent.COMPLETED, today=today)
+            return task_list_instruction(raw, normalized, catalog, today)
         if re.search(ITINERARY, normalized):
             return Instruction(Intent.ITINERARY, today=True)
         if re.search(PROGRESS, normalized):
             return Instruction(Intent.PROGRESS)
 
-    if title := completion_title(raw):
+    if (title := completion_title(raw)) is not None:
         return Instruction(Intent.COMPLETE, title)
     return Instruction(Intent.UNKNOWN)

@@ -18,14 +18,14 @@ READ = (
     re.compile(r"^(.+?) (?:ke|ka|ki|के|का|की) (.+)$"),
     re.compile(r"^(.+?) (?:for|in|of) (?:the event )?(.+)$"),
 )
-QUERIES = {Intent.PENDING, Intent.COMPLETED, Intent.PROGRESS, Intent.ITINERARY, Intent.MY_PENDING, Intent.OVERDUE, Intent.BRIEFING}
+QUERIES = {Intent.TASK_LIST, Intent.PENDING, Intent.COMPLETED, Intent.PROGRESS, Intent.ITINERARY, Intent.MY_PENDING, Intent.OVERDUE, Intent.BRIEFING}
 
 
 def event_words(text):
     return words(text.replace("&", " and ")).casefold()
 
 
-def event_reference(text):
+def event_reference(text, catalog=()):
     text = event_words(text)
     for pattern in SWITCH:
         if match := pattern.fullmatch(text):
@@ -37,18 +37,24 @@ def event_reference(text):
             if detected.intent in QUERIES and classify(text).intent not in {Intent.CREATE, Intent.COMPLETE, Intent.EDIT, Intent.DELETE, Intent.START, Intent.ISSUE}:
                 if name in {"aaj", "aj", "आज", "today", "event", "this event", "the event", "current event", "इवेंट", "इस इवेंट", "इवेंट की", "kal", "कल", "mere", "मेरे"}:
                     return None
-                return name, detected
+                explicit_event = index == 1 and match[0][len(query):].startswith(
+                    (" for the event ", " in the event ", " of the event ")
+                )
+                team_names = {words(alias) for team in catalog for alias in team["aliases"]}
+                if not explicit_event and (name in team_names or re.search(r"(?:^| )(?:team|crew|टीम|दल)$", name)):
+                    return None
+                return name, query
     return None
 
 
-def handle_event_reference(db, store, turn, user, session, now):
-    if (reference := event_reference(turn.text)) is None:
+def handle_event_reference(db, store, turn, user, session, now, reference):
+    if reference is None:
         return None
     name, query = reference
     options = [(event, event_words(event["name"])) for event in user_events(db, user["id"])]
     exact = [event for event, key in options if key == name]
     matches = exact or [event for event, key in options if f" {name} " in f" {key} "]
-    intent = query.intent.value if query else "switch_event"
+    intent = classify(query).intent.value if query else "switch_event"
     if not matches:
         return reply(turn, "unknown", "I couldn’t match that event. Choose an event in My Events.",
                      "यह इवेंट नहीं मिला। My Events में कोई इवेंट चुनें।",
@@ -62,7 +68,8 @@ def handle_event_reference(db, store, turn, user, session, now):
     access = event_access(db, target["id"], user["id"])
     if query:
         context = SimpleNamespace(language=turn.language, access=access, teams=store.team_catalog(db, access.event_id))
-        result = read_query(db, context, query, now, None)
+        instruction = classify(query, context.teams.values())
+        result = read_query(db, context, instruction, now, None)
         label = f'{target["name"]} · '
         result["spoken"] = label + result.get("spoken", result["message"])
         result["message"] = label + result["message"]

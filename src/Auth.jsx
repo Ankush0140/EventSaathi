@@ -5,7 +5,8 @@ import { api, jsonOptions } from './api';
 function IdentityPanel({ title, children }) {
   return <main className="identity-shell">
     <section className="panel identity-panel">
-      <div className="identity-brand"><span className="brand-icon"><AudioLines size={22} /></span><strong>EventSaathi</strong></div>
+      <div className="identity-brand"><span className="brand-icon"><AudioLines size={22} /></span>
+        <div><strong>EventSaathi</strong><small>Speak. Assign. Execute.</small></div></div>
       <h1>{title}</h1>
       {children}
     </section>
@@ -37,7 +38,8 @@ function SignIn({ onSignIn, expired }) {
   return <IdentityPanel title={enrolling ? 'Join your event team' : 'Sign in'}>
     {expired && <p role="status">Your session has ended. Sign in to continue.</p>}
     {error && <p className="notice" role="alert">{error}</p>}
-    <form className="identity-form" onSubmit={submit} key={enrolling ? 'enroll' : 'login'}>
+    <p className="identity-description">{enrolling ? 'Use the enrollment code shared by your event manager.' : 'Sign in to open your event workspace.'}</p>
+    <form className="identity-form" onSubmit={submit} aria-busy={busy} key={enrolling ? 'enroll' : 'login'}>
       {enrolling && <label>Enrollment code<input name="code" required minLength={43} maxLength={43} autoComplete="off" spellCheck="false" /></label>}
       {enrolling && <label>Display name<input name="display_name" autoComplete="name" required maxLength={80} /></label>}
       <label>Username<input name="username" autoComplete="username" autoCapitalize="none" spellCheck="false" required maxLength={40} /></label>

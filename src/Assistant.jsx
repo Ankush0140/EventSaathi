@@ -1,24 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Mic, SendHorizontal, Sparkles, Square, Volume2, VolumeX, X } from 'lucide-react';
-import { example } from './api';
+import { dateLabel, timeLabel } from './api';
+import { assistantGuidance } from './assistantGuidance';
 import { languages, useSpeech } from './speech';
 import { draftAfterReply, taskProposalIsStale } from './proposals';
 
 const voiceCopy = {
   en: {
-    greeting: 'Ask for pending tasks, event progress or today’s schedule, or tell me what to assign.',
     suggestion: 'Open in transcript to review',
     repeat: 'I didn’t hear anything. Please repeat your command.',
     phase: { idle: 'Tap to speak', starting: 'Starting microphone…', listening: 'Listening…', stopping: 'Processing speech…', speaking: 'Speaking…', processing: 'Processing command…' },
   },
   hi: {
-    greeting: 'बाकी काम, इवेंट की प्रगति या आज का कार्यक्रम पूछिए। आप कोई काम सौंप भी सकते हैं।',
     suggestion: 'जाँचने के लिए ट्रांसक्रिप्ट में खोलें',
     repeat: 'कुछ सुनाई नहीं दिया। कृपया अपना निर्देश फिर से बोलें।',
     phase: { idle: 'बोलने के लिए दबाएँ', starting: 'माइक चालू हो रहा है…', listening: 'सुन रहा हूँ…', stopping: 'आवाज़ समझ रहा हूँ…', speaking: 'जवाब दे रहा हूँ…', processing: 'निर्देश समझ रहा हूँ…' },
   },
   hinglish: {
-    greeting: 'Pending tasks, event progress ya aaj ka schedule poochhiye, ya batayein kaunsa task assign karna hai.',
     suggestion: 'Review ke liye transcript mein kholiye',
     repeat: 'Kuch sunai nahi diya. Please apni command phir se boliye.',
     phase: { idle: 'Tap to speak', starting: 'Mic start ho raha hai…', listening: 'Listening…', stopping: 'Speech process ho rahi hai…', speaking: 'Speaking…', processing: 'Command process ho rahi hai…' },
@@ -59,7 +57,7 @@ function VoiceDiagnostics({ locale, phase, capture, delivery }) {
   </details>;
 }
 
-export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, voiceNotice, workspaceId, taskSnapshot, writable }) {
+export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, voiceNotice, workspaceId, eventName, teams, taskSnapshot, manager, writable }) {
   const [speechChoice, setSpeechChoice] = useState(voiceNotice?.speechChoice || 'hinglish');
   const { mode: language, locale } = speechChoices[speechChoice];
   const debugVoice = new URLSearchParams(window.location.search).get('voiceDebug') === '1';
@@ -84,6 +82,7 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
   const panel = useRef(null);
   const handledAction = useRef(null);
   const copy = voiceCopy[language];
+  const guidance = assistantGuidance(language, manager, writable);
 
   const voice = useSpeech({
     language, locale,
@@ -214,25 +213,42 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
     setSpeechChoice(choice);
   }
 
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const keepComposerVisible = () => {
+      if (document.activeElement === field.current && field.current) {
+        field.current.closest('.type-box')?.scrollIntoView({ block: 'nearest' });
+      }
+    };
+    viewport.addEventListener('resize', keepComposerVisible);
+    return () => viewport.removeEventListener('resize', keepComposerVisible);
+  }, []);
+
   const phaseLabel = copy.phase[busy ? 'processing' : voice.phase];
-  const history = [{ role: 'assistant', message: copy.greeting }, ...messages];
+  const proposalLabels = {
+    en: ['Review proposal', 'Task', 'Event', 'Team', 'Deadline', 'Cancel', 'Confirm'],
+    hi: ['प्रस्ताव जाँचें', 'काम', 'इवेंट', 'टीम', 'समय सीमा', 'रद्द करें', 'पुष्टि करें'],
+    hinglish: ['Proposal review karein', 'Task', 'Event', 'Team', 'Deadline', 'Cancel', 'Confirm'],
+  }[language];
+  const history = [{ role: 'assistant', message: guidance.greeting }, ...messages];
   const lastReply = [...history].reverse().find(item => item.role === 'assistant');
   const suggestions = [...new Set([...(lastReply.suggestions || []),
     ...(['suggestion', 'unknown', 'clarify', 'confirm'].includes(lastReply.kind) ? alternatives : [])])]
     .filter(text => text && text.length <= 500);
 
 
-  return <section ref={panel} className="assistant panel" aria-labelledby="assistant-title">
+  return <section ref={panel} id="voice-assistant" tabIndex={-1} className="assistant panel" aria-labelledby="assistant-title">
     <div className="panel-heading">
       <span className="icon-box purple"><Sparkles size={20} /></span>
-      <div><h2 id="assistant-title">Voice assistant</h2><p>Assign and complete tasks by voice</p></div>
+      <div><h2 id="assistant-title">Voice assistant</h2><p className="assistant-event">{eventName}</p></div>
       <button type="button" className="icon-button push" onClick={() => {
         if (!muted) voice.silence();
         setMuted(!muted);
       }} aria-label={muted ? 'Unmute assistant' : 'Mute assistant'} aria-pressed={muted}
         title={muted ? 'Unmute assistant' : 'Mute assistant'}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button>
     </div>
-    <div className={'voice-pad' + (recording ? ' recording' : '')}>
+    <div className={'voice-pad' + (recording ? ' recording' : '')} data-phase={busy ? 'processing' : voice.phase}>
       <label className="locale">
         <span className="sr-only">Speech language</span>
         <select value={speechChoice} disabled={busy || Boolean(retry)} onChange={event => changeSpeechChoice(event.target.value)}>
@@ -252,8 +268,8 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
         }}>
         {recording ? <Square size={24} fill="currentColor" /> : <Mic size={31} />}
       </button>
-      <strong aria-live="polite">{phaseLabel}</strong>
-      <span>{recording ? 'Speak naturally, then pause.' : 'Hindi, English & Hinglish'}</span>
+      <strong className="voice-status" aria-live="polite"><i aria-hidden="true" />{phaseLabel}</strong>
+      <span>{recording ? 'Speak, then pause.' : 'Use the microphone or type below.'}</span>
     </div>
     {(!voice.supported || status) && <div className="notice" role="status">
       {status || 'Speech recognition is unavailable in this browser. Type a command below.'}
@@ -273,10 +289,19 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
       </div>)}
       {busy && <div className="bubble">Checking your instruction…</div>}
     </div>
-    {draft && <div className="confirm-actions">
-      <button type="button" onClick={() => submit('cancel')} disabled={inputDisabled}><X size={15} /> Cancel</button>
-      {draft.ready && <button type="button" className="confirm-button" onClick={() => submit('yes')} disabled={inputDisabled}><Check size={16} /> Confirm</button>}
-    </div>}
+    {draft && <section className="proposal-panel" aria-label={proposalLabels[0]}>
+      {draft.ready && <><h3>{proposalLabels[0]}</h3><dl>
+        {[[proposalLabels[1], draft.title], [proposalLabels[2], eventName],
+          [proposalLabels[3], teams?.[draft.team]?.name || draft.team],
+          [proposalLabels[4], draft.due_at ? dateLabel(draft.due_at) + ' · ' + timeLabel(draft.due_at) + ' IST' : null]]
+          .filter(([,value]) => value).map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+      </dl></>}
+      <div className="confirm-actions">
+        <button type="button" onClick={() => submit('cancel')} disabled={inputDisabled}><X size={15} /> {proposalLabels[5]}</button>
+        {draft.ready && <button type="button" className="confirm-button" onClick={() => submit('yes')} disabled={inputDisabled}>
+          <Check size={16} /> {proposalLabels[6]}</button>}
+      </div>
+    </section>}
     {suggestions.length > 0 && <div className="command-suggestions">
       <p>{copy.suggestion}</p>
       {suggestions.map(text => <button key={text} className="plain-action" type="button" disabled={inputDisabled}
@@ -288,19 +313,19 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
     }}>
       <div className="transcript-label"><label htmlFor="transcript">Transcript</label>
         <button className="plain-action" type="button" disabled={inputDisabled} onClick={() => {
-          setTranscript(example);
+          setTranscript(guidance.example);
           field.current?.focus();
         }}>Try an example</button></div>
       <div className="type-box">
         <textarea ref={field} rows="2" maxLength="500" id="transcript" value={recording ? interim : transcript}
-          aria-describedby="transcript-help" placeholder="Type a command or edit what you said…"
+          inputMode="text" aria-describedby="transcript-help" placeholder="Type a command or edit what you said…"
           onChange={event => setTranscript(event.target.value)} disabled={inputDisabled} />
         <button type="submit" className="send-button" disabled={inputDisabled || !transcript.trim()}
           aria-label={draft?.ready ? 'Send edited command' : 'Send command'}><SendHorizontal size={19} /></button>
       </div>
       <p id="transcript-help" className="transcript-help">{draft?.ready
         ? 'Edit the full command, or say “task name is…” or “change the deadline to…” before confirming.'
-        : 'Try “Mark sound check as complete” to update a task.'}</p>
+        : guidance.example}</p>
     </form>
   </section>;
 }

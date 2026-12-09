@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  AudioLines, Bell, Flag, CalendarDays, ChevronRight, CircleHelp, ClipboardList, LayoutDashboard, UsersRound, X,
+  AudioLines, Bell, Flag, Mic, CalendarDays, ChevronRight, CircleHelp, ClipboardList, LayoutDashboard, UsersRound, X,
 } from 'lucide-react';
 import { dashboardRequest, eventRequest, example, timeLabel } from './api';
 import { AccountGate, EnrollmentCode } from './Auth';
@@ -22,7 +22,7 @@ const navigation = [
   { id: 'notifications', label: 'Notifications', icon: Bell },
 ];
 
-function Sidebar({ section, navigate, sections }) {
+function Sidebar({ section, navigate, sections, unread }) {
   return <aside className="sidebar">
     <a className="brand-link" href="#overview" onClick={event => {
       event.preventDefault();
@@ -37,15 +37,15 @@ function Sidebar({ section, navigate, sections }) {
         {sections.map(({ id, label, icon: Icon }) =>
           <button key={id} type="button" onClick={() => navigate(id)}
             className={section === id ? 'nav-item active' : 'nav-item'}
+            title={label} aria-label={label}
             aria-current={section === id ? 'page' : undefined}>
-            <Icon size={19} /><span>{label}</span>
+            <Icon size={19} aria-hidden="true" /><span>{label}</span>
+            {id === 'notifications' && unread > 0 && <i className="unread-badge" aria-label={unread + ' unread'}>{unread}</i>}
           </button>
         )}
       </nav>
     </div>
-    <div className="sidebar-footer">
-      <span className="avatar purple">ES</span><div><strong>Event workspace</strong><small>Wispr × Scaler demo</small></div>
-    </div>
+
   </aside>;
 }
 
@@ -67,6 +67,7 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
   const [loadError, setLoadError] = useState('');
   const [manualAction, setManualAction] = useState(null);
   const [taskNotice, setTaskNotice] = useState('');
+  const [focusVoice, setFocusVoice] = useState(0);
   const [help, setHelp] = useState(false);
   const [taskAction, setTaskAction] = useState(null);
   const poll = useRef(null);
@@ -129,6 +130,14 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
     window.scrollTo({ top: 0 });
   }
 
+  useEffect(() => {
+    if (!focusVoice || section !== 'overview') return;
+    const assistant = document.getElementById('voice-assistant');
+    assistant?.focus({ preventScroll: true });
+    assistant?.scrollIntoView({ block: 'start' });
+    setFocusVoice(0);
+  }, [focusVoice, section]);
+
   function requestTaskAction(operation, task) {
     setTaskNotice('');
     setManualAction({ operation, task });
@@ -160,15 +169,23 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
   const page = sections.find(item => item.id === section) || sections[0];
 
   return <div className="app-shell">
-    <Sidebar section={section} navigate={navigate} sections={sections} />
+    <a className="skip-link" href="#main-content" onClick={event => {
+      event.preventDefault();
+      document.getElementById('main-content')?.focus();
+    }}>Skip to content</a>
+    <Sidebar section={section} navigate={navigate} sections={sections} unread={data?.unread_count || 0} />
     <div className="main-shell">
       <header className="topbar">
         <div className="breadcrumb"><span>Workspace</span><ChevronRight size={15} /><strong>{page.label}</strong></div>
         <div className="top-actions">
           <span className={'local-label' + (['offline', 'unavailable'].includes(syncStatus) ? ' offline' : '')}
             title={lastSync ? lastSync.toISOString() : undefined}><i /> {syncStatus === 'synced' ? 'Synced' : syncStatus === 'offline' ? 'Offline' : syncStatus === 'unavailable' ? 'Sync unavailable' : 'Connecting'}
-            {lastSync && ' · ' + timeLabel(lastSync) + ' IST'}</span>
-          <button type="button" className="icon-button" aria-label="Notifications" onClick={() => navigate('notifications')}>
+            {lastSync && <time className="sync-time"> · {timeLabel(lastSync)} IST</time>}</span>
+          <button type="button" className="assistant-link" aria-label="Go to Voice assistant"
+            onClick={() => { navigate('overview'); setFocusVoice(count => count + 1); }}>
+            <Mic size={17} aria-hidden="true" /><span>Assistant</span>
+          </button>
+          <button type="button" className="icon-button top-notifications" aria-label="Notifications" onClick={() => navigate('notifications')}>
             <Bell size={18} />{data?.unread_count > 0 && <span className="unread-badge">{data.unread_count}</span>}
           </button>
           <button type="button" className="icon-button" onClick={() => setHelp(!help)}
@@ -177,14 +194,17 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
       </header>
       <div className="account-strip">
         <button type="button" className="plain-action" onClick={() => changeEvent(null)}>My Events</button>
-        <label>Event <select disabled={switching} value={event.id} onChange={item => selectEvent(Number(item.target.value))}>
+        <label className="event-selector"><span>Event</span> <select disabled={switching} value={event.id} onChange={item => selectEvent(Number(item.target.value))}>
           {session.events.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
         </select></label>
         <span><strong>{session.user.display_name}</strong> · {manager ? 'Manager' : 'Team member'}</span>
         <button type="button" className="plain-action" onClick={logout}>Sign out</button>
         {(error || switchError) && <span role="alert">{error || switchError}</span>}
       </div>
-      <main className="content">
+      <main className="content" id="main-content" tabIndex={-1}>
+        {!data && !loadError && <div className="panel loading-panel" role="status">
+          {syncStatus === 'offline' ? 'You are offline. Reconnect to load this event.' : 'Loading event workspace…'}
+        </div>}
         {taskNotice && <p className="notice" role="status">{taskNotice}</p>}
         {manualAction && <TaskDialog action={manualAction} teams={teamMap} assignees={data?.available_assignees || []}
           request={request} refresh={refresh} onClose={() => setManualAction(null)}
@@ -192,7 +212,9 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
         {data?.event.status === 'archived' && <p className="notice" role="status">This event is archived. Tasks and itinerary are available for viewing.</p>}
         {help && <section className="panel help-panel" aria-label="Command help">
           <div><h2>Voice commands</h2>{manager && writable && <p>{example}</p>}
-            <p>“Show today’s pending tasks” or “Aaj ka schedule batao”.</p><p>“Switch to [event name]” or “[event name] ke pending tasks batao”.</p><p>“Show my pending tasks”, “Mark stage setup as in progress” or “Show today’s briefing”.</p><p>Reply “yes” or “haan” to confirm, or “cancel” to discard.</p></div>
+            <p>“Show today’s pending tasks” or “Aaj ka schedule batao”.</p><p>“Switch to [event name]” or “[event name] ke pending tasks batao”.</p><p>“Show my pending tasks” or “Show today’s briefing”.</p>
+            {writable && <p>{manager ? '“Mark stage setup as in progress”.' : '“Mark task #1 as completed” for work assigned to you or your team.'}</p>}
+            {writable && <p>Reply “yes” or “haan” to confirm, or “cancel” to discard.</p>}</div>
           <button className="icon-button" type="button" onClick={() => setHelp(false)} aria-label="Close command help"><X size={19} /></button>
         </section>}
         {loadError && <div className="notice load-notice" role="alert">{loadError}
@@ -200,12 +222,16 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
         {section !== 'overview' && <div className="page-title"><h1>{page.label}</h1>
           {data && <p>{data.event.name}</p>}</div>}
         <div hidden={section !== 'overview'}>
-          <Hero event={data?.event} />
-          <Stats tasks={tasks} />
+          <Hero event={data?.event} name={event.name} manager={manager}
+            onView={() => navigate('tasks')} />
+          {data && <Stats tasks={taskView} personal={!manager} />}
           <div className="workspace-grid">
+            {data && <Tasks tasks={taskView} teams={teamMap} manager={manager && writable}
+              title={manager ? 'Event tasks' : 'My upcoming work'} onAction={writable ? requestTaskAction : undefined}
+              personal={!manager} preview onView={() => navigate('tasks')} />}
             <Assistant taskAction={taskAction} request={request} onSwitch={changeEvent} voiceNotice={voiceNotice}
-              workspaceId={workspaceId} taskSnapshot={data && tasks} writable={writable} onUpdate={() => poll.current?.refresh(true)} />
-            <Tasks tasks={taskView} teams={teamMap} manager={manager && writable} onAction={writable ? requestTaskAction : undefined} preview onView={() => navigate('tasks')} />
+              workspaceId={workspaceId} eventName={event.name} teams={teamMap} taskSnapshot={data && tasks} manager={manager} writable={writable}
+              onUpdate={() => poll.current?.refresh(true)} />
           </div>
           <div className="overview-secondary">
             {manager && <Teams teams={teams} tasks={tasks} id="overview-teams" />}
@@ -214,7 +240,7 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
           <Activity items={data?.activity || []} teams={teamMap} />
         </div>
         {section === 'tasks' && <>
-          <Tasks tasks={taskView} title={manager ? 'Task board' : 'My Tasks'} teams={teamMap} manager={manager && writable}
+          <Tasks tasks={taskView} personal={!manager} title={manager ? 'Task board' : 'My Tasks'} teams={teamMap} manager={manager && writable}
             onAction={writable ? requestTaskAction : undefined} />
         </>}
         {section === 'notifications' && <Notifications items={data?.notifications || []} unread={data?.unread_count || 0} request={request} />}

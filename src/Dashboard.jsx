@@ -1,7 +1,7 @@
 import { isOverdue } from './sync';
 import { priorities } from './Coordination';
 import React, { useState } from 'react';
-import { Bell, CalendarDays, Check, CheckCircle2, ClipboardCheck, ClipboardList, Clock3, MapPin, UsersRound } from 'lucide-react';
+import { Bell, CalendarDays, ChevronRight, Check, CheckCircle2, ClipboardCheck, ClipboardList, Clock3, MapPin, UsersRound } from 'lucide-react';
 import { dateLabel, timeLabel, teamColors } from './api';
 
 function color(id) {
@@ -16,51 +16,50 @@ function PanelHeading({ icon: Icon, title, description, id, children }) {
   </div>;
 }
 
-export function Hero({ event }) {
+export function Hero({ event, name, manager, onView }) {
   return <section className="hero" aria-label="Current event">
     <div className="hero-copy">
-      <span className="hero-label"><i /> Current event</span>
-      <h1>{event?.name || 'Event workspace'}</h1>
+      <div className="hero-context"><span>{manager ? 'Manager overview' : 'Team member overview'}</span>
+        {event?.status && <span className={'event-status ' + event.status}>{event.status}</span>}</div>
+      <h1>{event?.name || name}</h1>
       {event && <div className="hero-meta">
-        <span><MapPin size={16} /> {event.venue}, {event.city}</span>
-        <span><CalendarDays size={16} /> {dateLabel(event.date)}</span>
+        <span><MapPin size={15} aria-hidden="true" />{event.venue}, {event.city}</span>
+        <span><CalendarDays size={15} aria-hidden="true" />{dateLabel(event.date)}{event.end_date !== event.date ? ' – ' + dateLabel(event.end_date) : ''}</span>
       </div>}
     </div>
-    <div className="hero-art" aria-hidden="true">
-      <div className="orbit orbit-one" /><div className="orbit orbit-two" /><div className="orbit orbit-three" />
-      <div className="hero-wave">{[12, 24, 38, 58, 82, 104, 70, 49, 28, 15].map((height, index) =>
-        <i key={index} style={{ height }} />)}</div>
-    </div>
+    <button type="button" className="plain-action hero-action" onClick={onView}>
+      {manager ? 'Open task board' : 'Open My Tasks'} <ChevronRight size={16} aria-hidden="true" />
+    </button>
   </section>;
 }
 
-export function Stats({ tasks }) {
+export function Stats({ tasks, personal }) {
   const completed = tasks.filter(task => task.status === 'completed').length;
   const percent = tasks.length ? Math.round(completed / tasks.length * 100) : 0;
   const stats = [
-    [ClipboardList, 'Total tasks', tasks.length, 'purple'],
-    [Clock3, 'Open tasks', tasks.length - completed, 'orange'],
+    [ClipboardList, personal ? 'My tasks' : 'Total tasks', tasks.length, 'purple'],
+    [Clock3, personal ? 'Overdue' : 'Open tasks', personal ? tasks.filter(task => isOverdue(task)).length : tasks.length - completed, 'orange'],
     [CheckCircle2, 'Completed', completed, 'green'],
   ];
-  return <div className="stats-grid" aria-label="Event progress">
+  return <div className="stats-grid" aria-label={personal ? "My task progress" : "Event progress"}>
     {stats.map(([Icon, label, count, tone]) => <div className="stat panel" key={label}>
       <span className={'icon-box ' + tone}><Icon size={19} /></span>
       <div><span className="stat-label">{label}</span><strong>{count}</strong></div>
     </div>)}
     <div className="stat panel">
       <div className="progress-ring" style={{ '--progress': percent + '%' }} aria-hidden="true"><span /></div>
-      <div><span className="stat-label">Event progress</span><strong>{percent}%</strong></div>
+      <div><span className="stat-label">{personal ? "My progress" : "Event progress"}</span><strong>{percent}%</strong></div>
     </div>
   </div>;
 }
 
-export function Tasks({ tasks, teams, preview, title = 'Task board', onView, onAction, manager }) {
+export function Tasks({ tasks, teams, preview, title = 'Task board', onView, onAction, manager, personal }) {
   const [filter, setFilter] = useState('all');
   const [teamFilter, setTeamFilter] = useState('');
   const [assignee, setAssignee] = useState('');
   const [priority, setPriority] = useState('');
   const people = new Map(tasks.filter(task => task.assignee_user_id).map(task => [task.assignee_user_id, task.assignee_name]));
-  const filtered = tasks.filter(task => (filter === 'all' || task.status === filter)
+  const filtered = (preview && personal ? tasks.filter(task => task.status !== 'completed') : tasks).filter(task => (filter === 'all' || task.status === filter)
     && (!teamFilter || task.team === teamFilter) && (!priority || task.priority === priority)
     && (!assignee || String(task.assignee_user_id ?? 'team') === assignee));
   const id = preview ? 'task-preview-title' : 'board-title';
@@ -88,7 +87,7 @@ export function Tasks({ tasks, teams, preview, title = 'Task board', onView, onA
           <div className="task-top">
             <span className={complete ? 'task-indicator done' : 'task-indicator'}>{complete && <Check size={12} />}</span>
             <h3>{task.title}</h3>
-            <span className={'status-pill ' + (complete ? 'green' : 'orange')}>{complete ? 'Completed' : task.status === 'in_progress' ? 'In progress' : 'Pending'}</span>
+            <span className={'status-pill ' + (complete ? 'green' : task.status === 'in_progress' ? 'blue' : 'orange')}>{complete ? 'Completed' : task.status === 'in_progress' ? 'In progress' : 'Pending'}</span>
           </div>
           <div className="task-meta">
             <span className={'team-pill ' + color(task.team)}>{teams[task.team]?.name || task.team}</span>
@@ -99,6 +98,8 @@ export function Tasks({ tasks, teams, preview, title = 'Task board', onView, onA
             {task.assignee_name && <span>{task.assignee_name}</span>}
             <span className={'execution-priority ' + task.priority}>{task.priority}</span>
             {isOverdue(task) && <span className="overdue-label">Overdue</span>}
+          </div>
+          {onAction && (manager || (!complete && task.can_complete)) && <div className="task-actions">
             {manager && <>
               <button type="button" className="plain-action" aria-label={'Edit ' + task.title}
                 onClick={() => onAction('edit', task)}>Edit</button>
@@ -109,10 +110,10 @@ export function Tasks({ tasks, teams, preview, title = 'Task board', onView, onA
               aria-label={'Start ' + task.title} onClick={() => onAction('start', task)}>Start</button>}
             {onAction && !complete && (manager || task.can_complete) && <button type="button" className="plain-action"
               aria-label={'Complete ' + task.title} onClick={() => onAction('complete', task)}>Complete</button>}
-          </div>
+          </div>}
         </article>;
       })}
-      {!filtered.length && <p className="empty">No {filter === 'all' ? '' : filter + ' '}tasks to show.</p>}
+      {!filtered.length && <p className="empty">{filter === 'all' ? (personal ? 'No tasks to work on here.' : 'No tasks in this event yet.') : 'No tasks match these filters.'}</p>}
     </div>
   </section>;
 }
@@ -151,6 +152,7 @@ export function Itinerary({ event, items, teams, id }) {
 export function Activity({ items, teams }) {
   return <section className="panel info-panel" aria-labelledby="activity-heading">
     <PanelHeading icon={Bell} title="Recent activity" description="Latest updates from the task board" id="activity-heading" />
+    {!items.length && <p className="empty">Task and issue updates will appear here.</p>}
     <div className="activity-list">{items.map(item => {
       const completed = item.action === 'completed';
       const Icon = completed ? CheckCircle2 : ClipboardList;

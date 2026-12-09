@@ -22,6 +22,16 @@ def localized_team(turn, team_id):
 
 
 def unknown(turn, draft):
+    if turn.access.status == "archived":
+        return reply(turn, "unknown", "Ask for pending or completed tasks, event progress, or today’s schedule.",
+                     "बाकी या पूरे काम, इवेंट की प्रगति या आज का कार्यक्रम पूछें।",
+                     "Pending ya completed tasks, event progress ya aaj ka schedule poochhiye.", draft)
+    if not turn.access.manager:
+        return reply(turn, "unknown",
+                     "Ask for pending or completed tasks, event progress or today’s schedule. You can start or complete a task assigned to you or your team.",
+                     "बाकी या पूरे काम, इवेंट की प्रगति या आज का कार्यक्रम पूछें। आप अपने या अपनी टीम के काम को शुरू या पूरा कर सकते हैं।",
+                     "Pending ya completed tasks, event progress ya aaj ka schedule poochhiye. Apne ya apni team ke task ko start ya complete kar sakte hain.",
+                     draft)
     return reply(
         turn, "unknown",
         "I didn’t catch a supported command. Ask for pending or completed tasks, event progress, or today’s schedule. You can also assign, complete, edit, or delete a task. Please try again.",
@@ -112,8 +122,18 @@ def read_query(db, turn, instruction, now, draft):
         labels = [f'{time} · {row["title"]}' for time, row in zip(times, rows)]
         return listed(draft, headline, rows, labels, labels)
 
-    tasks = Store.read_tasks(db, turn.access.event_id,
-                             team_id=None if turn.access.manager else turn.access.team_id, include_version=True)
+    team_id = None if turn.access.manager else turn.access.team_id
+    requested = instruction.team_ids
+    if requested is not None:
+        if turn.access.manager and len(requested) > 1:
+            return listed(draft, choose(turn, "Ask for one team at a time.", "एक बार में एक टीम के काम पूछिए।",
+                                        "Ek baar mein ek team ke tasks poochhiye."), [], [], [])
+        if len(requested) != 1 or (not turn.access.manager and requested[0] != team_id):
+            return listed(draft, choose(turn, "No accessible tasks for that team in this event.",
+                                        "इस इवेंट में उस टीम के कोई काम आपकी पहुँच में नहीं हैं।",
+                                        "Is event mein us team ke koi tasks aapki pahunch mein nahi hain."), [], [], [])
+        team_id = requested[0]
+    tasks = Store.read_tasks(db, turn.access.event_id, team_id=team_id, include_version=True)
     if intent == Intent.PROGRESS:
         total = len(tasks)
         completed = sum(task["status"] == "completed" for task in tasks)
@@ -128,13 +148,14 @@ def read_query(db, turn, instruction, now, draft):
         )
 
     is_completed = intent == Intent.COMPLETED
-    if intent == Intent.MY_PENDING:
+    personal = instruction.personal or intent == Intent.MY_PENDING
+    if personal:
         tasks = [task for task in tasks if task["assignee_user_id"] == turn.access.user_id or (
             not turn.access.manager and task["assignee_user_id"] is None)]
     if intent == Intent.OVERDUE:
         tasks = [task for task in tasks if is_overdue(task, now)]
     date_field = "completed_at" if is_completed else "due_at"
-    rows = [task for task in tasks if (task["status"] == "completed") == is_completed and (
+    rows = [task for task in tasks if (intent == Intent.TASK_LIST or (task["status"] == "completed") == is_completed) and (
         not instruction.today or (
             task[date_field] and datetime.fromisoformat(task[date_field]).astimezone(IST).date() == now.date()
         )
@@ -153,5 +174,17 @@ def read_query(db, turn, instruction, now, draft):
         f"{when_hi}{hi} कामों की संख्या {count} है।",
         f"{when_roman}{en} tasks: {count}.",
     )
+    if intent == Intent.TASK_LIST or requested is not None or personal:
+        scope = localized_team(turn, team_id) if requested else choose(
+            turn, "My tasks" if personal else "Event tasks",
+            "मेरे काम" if personal else "इवेंट के काम",
+            "Mere tasks" if personal else "Event tasks",
+        )
+        if not rows:
+            headline = scope + " · " + choose(turn, "No matching tasks.", "कोई मेल खाता काम नहीं मिला।", "Koi matching task nahi mila.")
+        elif intent == Intent.TASK_LIST:
+            headline = scope + " · " + choose(turn, f"{count} tasks.", f"{count} काम।", f"{count} tasks.")
+        else:
+            headline = scope + " · " + headline
     labels = [f'#{task["id"]} · {task["title"]} · {localized_team(turn, task["team"])}' for task in rows]
     return listed(draft, headline, rows, labels, [task["title"] for task in rows])

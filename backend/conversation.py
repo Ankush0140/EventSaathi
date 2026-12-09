@@ -16,7 +16,7 @@ from .parser import clean, parse, spoken_deadline, task_key, team_mentions, word
 from .replies import assignment_suggestion, localized_team, read_query, reply, unknown
 from .store import Store
 
-QUERIES = {Intent.PENDING, Intent.COMPLETED, Intent.PROGRESS, Intent.ITINERARY, Intent.MY_PENDING, Intent.OVERDUE, Intent.BRIEFING}
+QUERIES = {Intent.TASK_LIST, Intent.PENDING, Intent.COMPLETED, Intent.PROGRESS, Intent.ITINERARY, Intent.MY_PENDING, Intent.OVERDUE, Intent.BRIEFING}
 MUTATIONS = {"created", "completed", "edited", "deleted", "started", "issue_reported"}
 DETAIL_FIELDS = ("title", "team", "due_at")
 FIELD_LABELS = {
@@ -158,6 +158,8 @@ def targets(db, access, value, *, choices=(), exact_only=False, allow_spoken_num
 
 
 def begin_task_action(db, turn, operation, value, now, previous=None):
+    if not value:
+        return clarification(turn, previous or make_draft(operation, "awaiting_task"), now)
     matches = targets(db, turn.access, value, choices=previous.get("choices", []) if previous else [],
                       exact_only=bool(previous), allow_spoken_number=bool(previous))
     if operation in {"complete", "start"}:
@@ -407,6 +409,9 @@ def process_turn(db, turn, now, draft, instruction):
                      "पुष्टि के लिए कोई निर्देश तैयार नहीं है।", "Confirm karne ke liye koi instruction taiyaar nahi hai.")
 
     if intent == Intent.CORRECT:
+        if not draft and (not turn.access.manager or turn.access.status == "archived"):
+            return reply(turn, "info", "There is no unfinished instruction to correct.",
+                         "बदलने के लिए कोई अधूरा निर्देश नहीं है।", "Correct karne ke liye koi pending instruction nahi hai.")
         if not draft:
             return reply(turn, "info", "There is no unfinished instruction to correct. To change a saved task, say ‘edit task’ and its number.",
                          "बदलने के लिए कोई अधूरा निर्देश नहीं है। सहेजा हुआ काम बदलने के लिए ‘टास्क बदलो’ और उसका नंबर बोलें।",

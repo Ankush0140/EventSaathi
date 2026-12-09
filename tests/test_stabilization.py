@@ -255,3 +255,141 @@ def test_recovery_does_not_offer_an_assignment_on_a_negation_or_to_a_member(envi
         assert voice(manager, "Do not assign flowers to production team by 5 PM").json()["kind"] == "unknown"
         assert voice(member, "I'll find flowers to production team by 5 PM").json()["kind"] == "unknown"
         assert voice(member, "प्रोडक्शन टीम को फूल की सजावट का काम दे दो").status_code == 403
+
+
+@pytest.mark.parametrize("phrase,intent", [
+    ("शो पेंडिंग टास्क्स", "list_pending"),
+    ("पेंडिंग टास्क्स बताओ", "list_pending"),
+    ("शो कम्प्लीटेड टास्क्स", "list_completed"),
+    ("इवेंट प्रोग्रेस बताओ", "event_progress"),
+    ("आज का शेड्यूल बताओ", "today_itinerary"),
+    ("शो completed टास्क्स", "list_completed"),
+])
+def test_devanagari_and_mixed_script_read_commands(environment, phrase, intent):
+    app, _, _, _ = environment
+    with browser(app) as manager:
+        assert login(manager).is_success
+        reply = voice(manager, phrase, language="hi").json()
+        assert reply["kind"] == "result" and reply["intent"] == intent
+        assert reply["draft"] is None
+
+
+def test_mixed_script_completion_disambiguates_and_requires_confirmation(environment):
+    app, _, _, _ = environment
+    with browser(app) as manager, browser(app) as member:
+        assert login(manager).is_success
+        assert enroll(member, invite(manager)).is_success
+        first = create_task(manager, "Sound check front")
+        second = create_task(manager, "Sound check rear")
+        generic = voice(member, "टास्क कम्प्लीट करो", language="hi").json()
+        assert generic["kind"] == "clarify"
+        assert generic["draft"]["phase"] == "awaiting_task"
+        assert voice(member, "हाँ", language="hi").json()["kind"] == "clarify"
+        assert voice(member, "cancel").json()["kind"] == "cancelled"
+        ambiguous = voice(member, "साउंड चेक कम्प्लीट मार्क करो", language="hi").json()
+        assert ambiguous["kind"] == "clarify"
+        assert {first["id"], second["id"]} <= {choice["id"] for choice in ambiguous["draft"]["choices"]}
+        proposal = voice(member, f"टास्क नंबर {first['id']} कम्प्लीट करो", language="hi").json()
+        assert proposal["kind"] == "confirm"
+        assert current(snapshot(manager).json(), first["id"])["status"] == "open"
+        assert voice(member, "हाँ", language="hi", confirmation="f" * 32).json()["kind"] == "confirm"
+        result = voice(member, "हाँ", language="hi", confirmation=proposal["draft"]["confirmation_id"]).json()
+        assert result["kind"] == "completed"
+        assert current(snapshot(manager).json(), first["id"])["status"] == "completed"
+        assert current(snapshot(manager).json(), second["id"])["status"] == "open"
+
+
+@pytest.mark.parametrize("language,member_hint,manager_hint", [
+    ("en", "you or your team", "assign, complete, edit, or delete"),
+    ("hi", "अपनी टीम", "काम सौंपने"),
+    ("hinglish", "apni team", "Task assign"),
+])
+def test_unknown_guidance_matches_the_authenticated_event_role(environment, language, member_hint, manager_hint):
+    app, _, _, _ = environment
+    with browser(app) as manager, browser(app) as member:
+        assert login(manager).is_success
+        assert enroll(member, invite(manager)).is_success
+        assert manager_hint in voice(manager, "weather banana", language=language).json()["message"]
+        result = voice(member, "weather banana", language=language).json()
+        assert member_hint in result["message"]
+        assert manager_hint not in result["message"]
+        assert voice(member, "Assign flowers to production by 5 PM", language=language).status_code == 403
+
+
+@pytest.mark.parametrize("phrase,language,intent,pending", [
+    ("Show Production tasks", "en", "list_tasks", False),
+    ("शो प्रोडक्शन टास्क", "hi", "list_tasks", False),
+    ("Production team ke tasks batao", "hinglish", "list_tasks", False),
+    ("प्रोडक्शन टीम के पेंडिंग टास्क बताओ", "hi", "list_pending", True),
+    ("Show completed tasks for Production", "en", "list_completed", False),
+])
+def test_team_queries_filter_visible_tasks_without_changing_data(environment, phrase, language, intent, pending):
+    app, _, _, _ = environment
+    with browser(app) as manager, browser(app) as member:
+        assert login(manager).is_success
+        assert enroll(member, invite(manager)).is_success
+        before = snapshot(manager).json()["tasks"]
+        expected = {task["id"] for task in before if task["team"] == "production"
+                    and (not pending or task["status"] != "completed")
+                    and (intent != "list_completed" or task["status"] == "completed")}
+        for client in (manager, member):
+            result = voice(client, phrase, language=language).json()
+            assert result["kind"] == "result" and result["intent"] == intent
+            assert {task["id"] for task in result["items"]} == expected
+            assert result["draft"] is None
+        assert snapshot(manager).json()["tasks"] == before
+
+
+@pytest.mark.parametrize("phrase,language", [
+    ("Show Technical tasks", "en"),
+    ("शो टेक्निकल टास्क", "hi"),
+    ("Technical team ke tasks batao", "hinglish"),
+    ("Show Payroll team tasks", "en"),
+])
+def test_member_team_query_never_falls_back_to_other_tasks(environment, phrase, language):
+    app, _, _, _ = environment
+    with browser(app) as manager, browser(app) as member:
+        assert login(manager).is_success
+        assert enroll(member, invite(manager)).is_success
+        create_task(manager, "Restricted lighting rehearsal", team="technical")
+        assert snapshot(member).json()["tasks"]
+        result = voice(member, phrase, language=language).json()
+        assert result["kind"] == "result" and result["items"] == []
+        assert "Restricted lighting rehearsal" not in result["message"]
+        assert result["draft"] is None
+
+
+def test_personal_tasks_exclude_tasks_assigned_to_other_members(environment):
+    app, _, _, _ = environment
+    with browser(app) as manager, browser(app) as member, browser(app) as teammate:
+        assert login(manager).is_success
+        assert enroll(member, invite(manager)).is_success
+        assert enroll(teammate, invite(manager), "teammate").is_success
+        your_id = member.get("/api/auth/session").json()["user"]["id"]
+        other_id = teammate.get("/api/auth/session").json()["user"]["id"]
+        yours = create_task(manager, "Assign test one")
+        others = create_task(manager, "Assign test two")
+        for task, assignee in ((yours, your_id), (others, other_id)):
+            result = manager.put(f"{ROOT}/tasks/{task['id']}/assignment",
+                                 json={"version": task["version"], "team_id": "production",
+                                       "assignee_user_id": assignee})
+            assert result.is_success
+        result = voice(member, "Mere tasks batao", language="hinglish").json()
+        assert result["intent"] == "list_tasks"
+        rows = {task["id"] for task in result["items"]}
+        assert yours["id"] in rows and others["id"] not in rows
+        assert all(task["team"] == "production" for task in result["items"])
+
+
+def test_empty_team_query_preserves_pending_proposal(environment):
+    app, _, _, _ = environment
+    with browser(app) as manager:
+        assert login(manager).is_success
+        assert manager.put(f"{ROOT}/teams/rehearsal", json={"name": "Rehearsal"}).is_success
+        proposed = voice(manager, "Assign Sweep set to production by 5 PM").json()["draft"]
+        token = proposed["confirmation_id"]
+        result = voice(manager, "Show Rehearsal tasks").json()
+        assert result["kind"] == "result" and not result["items"]
+        assert "Rehearsal" in result["message"] and "No matching tasks" in result["message"]
+        assert result["draft"]["confirmation_id"] == token
+        assert voice(manager, "Yes", confirmation=token).json()["kind"] == "created"

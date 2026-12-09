@@ -23,7 +23,7 @@ COMPLETE = [
     r"^(?:please\s+)?(?:mark|set|मार्क)\s+(?P<title>.+?)\s+(?:(?:as|ऐज़|एज़|एज)\s+)?(?:completed|complete|done|कम्प्लीट|कंप्लीट|कम्प्लीटेड|कंप्लीटेड|पूरा)(?:\s+please)?$",
     r"^(?:please\s+)?(?:complete|finish)\s+(?P<title>.+)$",
     r"^(?P<title>.+?)\s+(?:is\s+)?(?:done|completed|complete|कम्प्लीट|कंप्लीट|कम्प्लीटेड|कंप्लीटेड|डन)$",
-    r"^(?P<title>.+?)\s+(?:ko\s+|को\s+)?(?:complete|completed|done|कम्प्लीट|कंप्लीट|डन|poora|pura|poori|puri|पूरा|पूरी|पूरे|पूर्ण)\s+(?:mark karo|mark kar do|मार्क करो|मार्क कर दो|kar do|ho gay[ai]|ho chuk[ai] hai|कर दो|हो गया(?: है)?|हो गई(?: है)?|हो चुका है|हो चुकी है|दर्ज करो)$",
+    r"^(?P<title>.+?)\s+(?:ko\s+|को\s+)?(?:complete|completed|done|कम्प्लीट|कंप्लीट|डन|poora|pura|poori|puri|पूरा|पूरी|पूरे|पूर्ण)\s+(?:mark karo|mark kar do|मार्क करो|मार्क कर दो|karo|करो|kar do|ho gay[ai]|ho chuk[ai] hai|कर दो|हो गया(?: है)?|हो गई(?: है)?|हो चुका है|हो चुकी है|दर्ज करो)$",
     r"^(?P<title>.+?)\s+(?:ho gay[ai]|ho chuk[ai] hai|हो गया|हो गई|हो चुका है|हो चुकी है)$",
 ]
 GENERIC_TITLES = {"task", "a task", "work", "event task", "for", "to", "kaam", "काम", "कार्य", "टास्क"}
@@ -54,7 +54,7 @@ def words(text):
 # Match common event vocabulary across transcripts that switch scripts between turns.
 TITLE_TERMS = {
     "stage decoration": ("स्टेज डेकोरेशन", "मंच की सजावट", "manch ki sajawat", "manch ki sajavat"),
-    "sound check": ("साउंड चेक", "ध्वनि जाँच", "soundcheck"),
+    "sound check": ("साउंड चेक", "साउंड check", "sound चेक", "ध्वनि जाँच", "soundcheck"),
     "main stage": ("मेन स्टेज", "मुख्य मंच", "mukhya manch"),
     "green room": ("ग्रीन रूम",),
     "registration desk": ("रजिस्ट्रेशन डेस्क", "पंजीकरण डेस्क"),
@@ -134,7 +134,7 @@ def completion_title(text):
         match = re.fullmatch(pattern, text, re.I)
         if match:
             title = re.sub(r"\s+(?:ko|को)$", "", match["title"], flags=re.I)
-            return title if words(title) not in GENERIC_TITLES else None
+            return title if words(title) not in GENERIC_TITLES else ""
     return None
 
 

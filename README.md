@@ -4,6 +4,29 @@
 
 A voice-first event operations desk for **Wispr × Scaler – India Runs on Voice**. EventSaathi helps event planners, vendors, and freelancers coordinate on-ground work for the livelihoods and small business theme.
 
+## Round 3 Phase 5 and 5.1 acceptance
+
+Phase 5 adds role-specific workspaces, a mobile-friendly assistant, multilingual task queries and optional private HTTPS.
+
+| Check | Final result |
+| --- | --- |
+| Backend in Windows PowerShell | 188 passed, with one non-blocking Starlette/AnyIO deprecation warning |
+| Frontend | 29 passed |
+| Total automated tests | 217 passed |
+| Responsive layout checks | 90 previously passed, counted separately |
+| Physical Android and laptop | Private HTTPS at `https://192.168.0.111`, cross-device task completion with the manager dashboard reaching 100%, and Android keyboard accessibility passed |
+| Physical assistant queries | “Show Production tasks”, “शो प्रोडक्शन टास्क”, “Production team ke tasks batao” and “Mere tasks batao” passed. “Show Hospitality tasks” as a Production member disclosed no unauthorized task data. |
+
+Eight migration tests previously failed at the Windows hard-link operation in the restricted Codex sandbox. All passed in the unrestricted Windows PowerShell run. The production Vite build and both Compose configuration checks passed during Phase 5.1.
+
+Speech recognition depends on browser, device, locale and speech-service availability. The editable transcript and manual controls are available as fallbacks. Physical iOS compatibility remains unverified. Use a trusted private LAN and trust the issuing CA on the demo devices. If the laptop IP changes, regenerate the server certificate with the new IP in its SAN using the existing CA, then update the HTTPS host and bind settings. [Acceptance details and LAN IP change procedure](docs/PHASE5.md#change-the-lan-ip-and-reissue-the-server-certificate)
+
+For first-time manager setup on a fresh private HTTPS database, use the running backend so the command shares its fixed IP:
+
+```powershell
+docker compose -f compose.https.yml -p eventsaathi-round3-https exec eventsaathi python -m backend.setup_manager --db /data/eventsaathi.sqlite3 --username finale-manager --name "Finale Manager"
+```
+
 ## Round 3 Phase 4.1 review
 
 Task-card actions open manual forms or confirmations. The assistant remains available for separately initiated voice commands and supports explicit Kolkata calendar deadlines. See the [stabilization findings, Docker rebuild and manual review guide](docs/PHASE4_1.md).

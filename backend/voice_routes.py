@@ -113,9 +113,10 @@ def voice_routes(store, auth, clock):
                                    (*scope,turn.request_id,instant)).fetchone()
                 if saved:
                     raise HTTPException(409, "This request must be retried with a new request ID.")
-                if reference and reference[1]:
-                    return add_diagnostics(handle_event_reference(db, store, turn, user, session, now), turn)
                 teams = store.team_catalog(db, event_id)
+                reference = event_reference(turn.text, teams.values())
+                if reference and reference[1]:
+                    return add_diagnostics(handle_event_reference(db, store, turn, user, session, now, reference), turn)
                 instruction = classify(turn.text, teams.values())
                 if instruction.intent in QUERIES:
                     row = db.execute(f"SELECT draft FROM scoped_conversations WHERE {SCOPE_SQL} AND context=? AND expires_at>?",
@@ -127,7 +128,9 @@ def voice_routes(store, auth, clock):
                     return add_diagnostics(response, turn)
         with store.connect(write=True) as db:
             user, session_hash, access, scope = workspace_scope(db, auth, request, now, event_id, turn)
-            special = handle_event_reference(db, store, turn, user, session_hash, now)
+            teams = store.team_catalog(db, event_id)
+            reference = event_reference(turn.text, teams.values())
+            special = handle_event_reference(db, store, turn, user, session_hash, now, reference)
             if special is not None:
                 return add_diagnostics(special, turn)
             db.execute("DELETE FROM scoped_conversations WHERE expires_at <= ?", (instant,))
@@ -153,7 +156,6 @@ def voice_routes(store, auth, clock):
                         "यह प्रस्ताव अब मान्य नहीं है। वर्तमान निर्देश देखें।",
                         "Yeh proposal ab active nahi hai. Current instruction dekhiye.", draft), turn)
             else:
-                teams = store.team_catalog(db, event_id)
                 instruction = classify(turn.text, teams.values())
                 name = db.execute("SELECT name FROM events WHERE id=?", (event_id,)).fetchone()[0]
                 context = VoiceContext(turn.language, turn.text, turn.replace, turn.confirmation_id, access, teams, name)
