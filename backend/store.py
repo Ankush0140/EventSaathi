@@ -83,7 +83,17 @@ class Store:
         """, (event_id,viewer_id))]
         unread = db.execute("SELECT COUNT(*) FROM notifications WHERE event_id=? AND user_id=? AND read_at IS NULL",
                             (event_id,viewer_id)).fetchone()[0]
-        issues = [dict(row) for row in db.execute("""
+        issues = Store.read_issues(db, event_id, viewer_id, team_id)
+        members = [dict(row) for row in db.execute("""
+            SELECT u.id,u.display_name,m.team_id FROM event_memberships m JOIN users u ON u.id=m.user_id
+            WHERE m.event_id=? AND m.role='member' AND m.revoked_at IS NULL AND u.disabled_at IS NULL
+            ORDER BY u.display_name,u.id
+        """, (event_id,))] if team_id is None else []
+        return {"notifications": alerts, "unread_count": unread, "issues": issues, "available_assignees": members}
+
+    @staticmethod
+    def read_issues(db, event_id, viewer_id, team_id):
+        return [dict(row) for row in db.execute("""
             SELECT i.id,i.title,i.description,i.team_id,i.priority,i.status,i.created_at,i.resolved_at,
                    reporter.display_name AS reporter,resolver.display_name AS resolver
             FROM issues i JOIN users reporter ON reporter.id=i.reporter_user_id
@@ -91,12 +101,6 @@ class Store:
             WHERE i.event_id=? AND (? IS NULL OR i.reporter_user_id=? OR i.team_id=?)
             ORDER BY i.status='resolved',i.created_at DESC,i.id DESC
         """, (event_id,team_id,viewer_id,team_id))]
-        members = [dict(row) for row in db.execute("""
-            SELECT u.id,u.display_name,m.team_id FROM event_memberships m JOIN users u ON u.id=m.user_id
-            WHERE m.event_id=? AND m.role='member' AND m.revoked_at IS NULL AND u.disabled_at IS NULL
-            ORDER BY u.display_name,u.id
-        """, (event_id,))] if team_id is None else []
-        return {"notifications": alerts, "unread_count": unread, "issues": issues, "available_assignees": members}
 
     @staticmethod
     def read_tasks(db, event_id=LEGACY_EVENT_ID, *, team_id=None, include_version=False, completion_user_id=None):

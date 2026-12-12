@@ -142,6 +142,11 @@ h1, h2, h3, p { margin: 0; }
 }
 .bubble { padding: 7px 10px; border-radius: 9px; background: #f6f3fa; color: #473d59; font-size: .875rem; line-height: 1.45; overflow-wrap: anywhere; }
 .user .bubble { background: #eee8fc; color: #43217c; max-width: 87%; }
+.intelligence-results { display: grid; gap: 4px; padding-left: 1.15em; margin: 4px 0 0; list-style: disc; }
+.intelligence-examples { margin: 8px 0; font-size: .85rem; }
+.intelligence-examples summary { cursor: pointer; color: var(--accent-dark); }
+.intelligence-examples > div { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.intelligence-examples button { text-align: left; overflow-wrap: anywhere; }
 .bubble.confirm { background: #f3ebff; color: #442181; border: 1px solid #e6d6fc; }
 .bubble.created, .bubble.completed { background: #e5f6ed; color: #235d46; }
 .confirm-actions { display: flex; gap: 7px; justify-content: end; margin-top: 8px; }

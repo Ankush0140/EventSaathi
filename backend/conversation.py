@@ -11,12 +11,12 @@ from .auth import EventAccess
 from .coordination import IssueInput, create_issue, delete_task, task_alerts, update_status
 from .deadline import NUMBER_WORDS, candidate_day, period_answer
 from .event import IST
-from .intent import Intent, classify
+from .intent import INTELLIGENCE_QUERIES, Intent, classify
 from .parser import clean, parse, spoken_deadline, task_key, team_mentions, words
 from .replies import assignment_suggestion, localized_team, read_query, reply, unknown
 from .store import Store
 
-QUERIES = {Intent.TASK_LIST, Intent.PENDING, Intent.COMPLETED, Intent.PROGRESS, Intent.ITINERARY, Intent.MY_PENDING, Intent.OVERDUE, Intent.BRIEFING}
+QUERIES = {*INTELLIGENCE_QUERIES, Intent.TASK_LIST, Intent.PENDING, Intent.COMPLETED, Intent.PROGRESS, Intent.ITINERARY, Intent.MY_PENDING, Intent.OVERDUE, Intent.BRIEFING}
 MUTATIONS = {"created", "completed", "edited", "deleted", "started", "issue_reported"}
 DETAIL_FIELDS = ("title", "team", "due_at")
 FIELD_LABELS = {

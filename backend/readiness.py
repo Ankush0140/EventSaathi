@@ -1,21 +1,34 @@
 """Deterministic readiness for an already authorized dashboard snapshot."""
 
-from .coordination import COMPLETED_TASK_STATUS, OPEN_ISSUE_STATUS, URGENT_PRIORITY
-from .replies import is_overdue
+from typing import NamedTuple
+
+from .coordination import COMPLETED_TASK_STATUS, OPEN_ISSUE_STATUS, URGENT_PRIORITY, is_overdue
+
+
+class ReadinessDetails(NamedTuple):
+    summary: dict
+    pending: list
+    overdue: list
+    urgent_issues: list
 
 
 def calculate_readiness(tasks, issues, *, team_id, now):
+    return readiness_details(tasks, issues, team_id=team_id, now=now).summary
+
+
+def readiness_details(tasks, issues, *, team_id, now):
     """Use active scoped tasks and narrow the existing issue view to team-tagged issues."""
     critical = [task for task in tasks if task["priority"] == URGENT_PRIORITY]
     total = len(critical)
-    completed = sum(task["status"] == COMPLETED_TASK_STATUS for task in critical)
-    overdue = sum(is_overdue(task, now) for task in critical)
-    urgent_issues = sum(
-        issue["priority"] == URGENT_PRIORITY
+    pending = [task for task in critical if task["status"] != COMPLETED_TASK_STATUS]
+    completed = total - len(pending)
+    overdue = [task for task in pending if is_overdue(task, now)]
+    urgent_issues = [
+        issue for issue in issues
+        if issue["priority"] == URGENT_PRIORITY
         and issue["status"] == OPEN_ISSUE_STATUS
         and (team_id is None or issue["team_id"] == team_id)
-        for issue in issues
-    )
+    ]
 
     if overdue or urgent_issues:
         status = "needs_attention"
@@ -26,13 +39,14 @@ def calculate_readiness(tasks, issues, *, team_id, now):
     else:
         status = "ready"
 
-    return {
+    summary = {
         "scope": "event" if team_id is None else "team",
         "status": status,
         "critical_total": total,
         "critical_completed": completed,
-        "critical_pending": total - completed,
-        "critical_overdue": overdue,
-        "urgent_open_issues": urgent_issues,
+        "critical_pending": len(pending),
+        "critical_overdue": len(overdue),
+        "urgent_open_issues": len(urgent_issues),
         "critical_progress_percent": (completed * 100 + total // 2) // total if total else None,
     }
+    return ReadinessDetails(summary, pending, overdue, urgent_issues)

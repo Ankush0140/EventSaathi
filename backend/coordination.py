@@ -113,6 +113,13 @@ def task_alerts(db, event_id, task_id, moment, previous=None):
         notify(db, event_id, audience, scope + ":urgent", "Check your task board for an urgent task.", moment)
 
 
+def is_overdue(task, now):
+    return (
+        task["status"] != COMPLETED_TASK_STATUS
+        and datetime.fromisoformat(task["due_at"]).astimezone(IST) < now.astimezone(IST)
+    )
+
+
 def update_status(db, access, task, status, now):
     if not access.may_complete(task["assigned_team_id"], task["assignee_user_id"]):
         raise HTTPException(403, "You cannot update this task.")

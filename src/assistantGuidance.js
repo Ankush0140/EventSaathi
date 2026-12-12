@@ -6,9 +6,17 @@ const copy = {
   hinglish: ['Pending tasks, event progress ya aaj ka schedule poochhiye.', ' Aap task assign ya update kar sakte hain.', ' Apne ya apni team ke task ko start ya complete kar sakte hain.', example, 'Task number 1 complete karo.', 'Aaj ke pending tasks batao'],
 };
 
+const intelligence = {
+  en: ['Readiness examples', 'Is the event ready?', 'Show pending critical tasks', 'Show operational risks'],
+  hi: ['तैयारी के उदाहरण', 'क्या इवेंट तैयार है?', 'बाकी ज़रूरी काम बताओ', 'इवेंट के जोखिम बताओ'],
+  hinglish: ['Readiness examples', 'Event ready hai kya?', 'Pending critical tasks batao', 'Event risks batao'],
+};
+
 export function assistantGuidance(language, manager, writable) {
   const [read, managerHint, memberHint, assign, complete, query] = copy[language];
+  const [intelligenceLabel, ...intelligenceExamples] = intelligence[language];
   return {
+    intelligenceLabel, intelligenceExamples,
     greeting: read + (writable ? (manager ? managerHint : memberHint) : ''),
     example: writable ? (manager ? assign : complete) : query,
   };

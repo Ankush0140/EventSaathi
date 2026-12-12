@@ -2,10 +2,11 @@
 from datetime import datetime
 import re
 
-from .coordination import COMPLETED_TASK_STATUS
+from .coordination import is_overdue
 from .event import IST
-from .intent import NON_INSTRUCTION, TEAM_CUE, Intent
+from .intent import INTELLIGENCE_QUERIES, NON_INSTRUCTION, TEAM_CUE, Intent
 from .parser import clean, parse, spoken_deadline, team_mentions, words
+from .readiness import readiness_details
 from .store import Store
 
 
@@ -95,12 +96,104 @@ def listed(draft, headline, rows, labels, speech_labels):
     return {"kind": "result", "message": "\n".join([headline, *labels]), "spoken": spoken, "draft": draft, "items": rows}
 
 
-def is_overdue(task, now):
-    return task["status"] != COMPLETED_TASK_STATUS and datetime.fromisoformat(task["due_at"]).astimezone(IST) < now.astimezone(IST)
+READINESS_STATUS = {
+    "needs_attention": ("Needs attention: overdue critical tasks or open urgent issues need review.",
+                        "ध्यान चाहिए: समय सीमा पार वाले ज़रूरी काम या खुली गंभीर समस्याएँ हैं।",
+                        "Dhyan chahiye: overdue critical tasks ya open urgent issues review kijiye."),
+    "not_assessed": ("Not assessed: no tasks are designated critical.",
+                     "आकलन नहीं हुआ: कोई काम ज़रूरी के रूप में तय नहीं है।",
+                     "Assessment nahi hua: koi task critical designate nahi hai."),
+    "in_progress": ("In progress: some critical tasks are pending.",
+                    "काम जारी है: कुछ ज़रूरी काम बाकी हैं।",
+                    "Kaam jaari hai: kuch critical tasks pending hain."),
+    "ready": ("Ready: all designated critical tasks are complete and no urgent issues are open.",
+              "तैयारी पूरी: सभी तय ज़रूरी काम पूरे हैं और कोई गंभीर समस्या खुली नहीं है।",
+              "Ready: sab designated critical tasks complete hain aur koi urgent issue open nahi hai."),
+}
+
+
+def read_intelligence(db, turn, instruction, now, draft):
+    if instruction.value == "unsupported_scope":
+        message = choose(turn,
+                         "Ask about the selected event in your own scope. Switch events in My Events first.",
+                         "अपने दायरे में चुने हुए इवेंट के बारे में पूछें। इवेंट बदलने के लिए My Events खोलें।",
+                         "Apne scope mein selected event ke baare mein poochhiye. Event badalne ke liye My Events kholiye.")
+        return listed(draft, message, [], [], [])
+    access = turn.access
+    team_id = None if access.manager else access.team_id
+    tasks = Store.read_tasks(db, access.event_id, team_id=team_id, include_version=True)
+    issues = Store.read_issues(db, access.event_id, access.user_id, team_id)
+    details = readiness_details(tasks, issues, team_id=team_id, now=now)
+    summary = details.summary
+    scope = choose(turn, "Event scope", "इवेंट का दायरा", "Event ka scope") if team_id is None else choose(
+        turn, "Team scope", "टीम का दायरा", "Team ka scope")
+    total, completed = summary["critical_total"], summary["critical_completed"]
+    pending, overdue, urgent = summary["critical_pending"], summary["critical_overdue"], summary["urgent_open_issues"]
+    if instruction.intent == Intent.READINESS:
+        headline = scope + ". " + choose(turn, *READINESS_STATUS[summary["status"]])
+        if not total and urgent:
+            headline = scope + ". " + choose(
+                turn, "Needs attention: open urgent issues. No tasks are designated critical.",
+                "ध्यान चाहिए: गंभीर समस्याएँ खुली हैं। कोई काम ज़रूरी के रूप में तय नहीं है।",
+                "Dhyan chahiye: urgent issues open hain. Koi task critical designate nahi hai.")
+        metrics = choose(
+            turn, f"{completed} of {total} critical tasks complete. {pending} pending, {overdue} overdue. {urgent} urgent issues open.",
+            f"{total} में से {completed} ज़रूरी काम पूरे हैं। {pending} बाकी हैं, {overdue} की समय सीमा बीत गई है। {urgent} गंभीर समस्याएँ खुली हैं।",
+            f"{total} critical tasks mein se {completed} complete. {pending} pending, {overdue} overdue. {urgent} urgent issues open hain.",
+        )
+        percent = summary["critical_progress_percent"]
+        if percent is not None:
+            metrics += choose(turn, f" Critical completion: {percent}%.", f" ज़रूरी काम {percent} प्रतिशत पूरे हैं।",
+                              f" Critical completion {percent} percent hai.")
+        caveat = choose(turn, "Based on designated critical work and urgent issues.",
+                        "यह तय ज़रूरी कामों और गंभीर समस्याओं पर आधारित है।",
+                        "Yeh designated critical work aur urgent issues par based hai.")
+        return {"kind": "result", "message": "\n".join((headline, metrics, caveat)), "spoken": headline + " " + metrics,
+                "draft": draft, "scope": summary["scope"], "readiness": summary, "items": []}
+
+    if instruction.intent == Intent.CRITICAL_PENDING:
+        headline = choose(turn, f"Pending critical tasks: {pending}, overdue: {overdue}." if pending else "No pending critical tasks.",
+                          f"{pending} ज़रूरी काम बाकी हैं, {overdue} की समय सीमा बीत गई है।" if pending else "कोई ज़रूरी काम बाकी नहीं है।",
+                          f"{pending} critical tasks pending hain, {overdue} overdue." if pending else "Koi critical task pending nahi hai.")
+        task_rows = details.pending
+    else:
+        headline = choose(turn, f"Operational risks: {overdue} overdue critical tasks, {urgent} open urgent issues."
+                          if overdue or urgent else "No overdue critical tasks or open urgent issues identified.",
+                          f"जोखिम: {overdue} ज़रूरी कामों की समय सीमा बीत गई है, {urgent} गंभीर समस्याएँ खुली हैं।"
+                          if overdue or urgent else "कोई ज़रूरी काम समय सीमा के बाद बाकी नहीं है और कोई गंभीर समस्या खुली नहीं है।",
+                          f"Operational risks: {overdue} overdue critical tasks, {urgent} open urgent issues."
+                          if overdue or urgent else "Koi overdue critical task ya open urgent issue nahi mila.")
+        task_rows = details.overdue
+
+    overdue_ids = {task["id"] for task in details.overdue}
+    items, labels, spoken = [], [], []
+    for task in sorted(task_rows, key=lambda row: (datetime.fromisoformat(row["due_at"]), row["id"])):
+        item = {key: task[key] for key in ("id", "title", "team", "due_at", "status")}
+        item.update(kind="task", overdue=task["id"] in overdue_ids)
+        items.append(item)
+        status = (choose(turn, "In progress", "काम जारी", "Kaam jaari") if task["status"] == "in_progress"
+                  else choose(turn, "Pending", "बाकी", "Pending"))
+        if item["overdue"]:
+            status += choose(turn, " · Overdue", " · समय सीमा पार", " · Overdue")
+        title = " ".join(task["title"].split())
+        deadline = spoken_deadline(task["due_at"], now, turn.language)
+        labels.append(f'#{task["id"]} · {title} · {localized_team(turn, task["team"])} · {deadline} IST · {status}')
+        spoken.append(title)
+    if instruction.intent == Intent.OPERATIONAL_RISKS:
+        for issue in details.urgent_issues:
+            items.append({"kind": "issue", "id": issue["id"], "title": issue["title"],
+                          "team": issue["team_id"], "status": issue["status"]})
+            title = " ".join(issue["title"].split())
+            label = choose(turn, "Open urgent issue", "खुली गंभीर समस्या", "Open urgent issue")
+            labels.append(f'{label} #{issue["id"]} · {title}')
+            spoken.append(title)
+    return {**listed(draft, scope + ". " + headline, items, labels, spoken), "scope": summary["scope"]}
 
 
 def read_query(db, turn, instruction, now, draft):
     intent = instruction.intent
+    if intent in INTELLIGENCE_QUERIES:
+        return read_intelligence(db, turn, instruction, now, draft)
     if intent in {Intent.ITINERARY, Intent.BRIEFING}:
         _, itinerary = Store.read_itinerary(db, turn.access.event_id,
                                             team_id=None if turn.access.manager else turn.access.team_id)

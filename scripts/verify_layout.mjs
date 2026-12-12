@@ -75,6 +75,15 @@ async function newPage() {
       }));
       assert.equal(metrics.viewport, width, label + ' viewport');
       assert.ok(metrics.content <= width + 1, label + ' at ' + width + 'px overflows: ' + JSON.stringify(metrics));
+      if (label === 'Intelligence results') {
+        const fits = await evaluate(() => {
+          const list = document.querySelector('.intelligence-results');
+          const bubble = list.closest('.bubble');
+          return list.getBoundingClientRect().right <= bubble.getBoundingClientRect().right &&
+            list.scrollWidth <= list.clientWidth;
+        });
+        assert.ok(fits, label + ' list fits at ' + width);
+      }
       if (label.includes('overview')) {
         const geometry = await evaluate(() => {
           const bounds = selector => document.querySelector(selector).getBoundingClientRect();
@@ -167,6 +176,12 @@ try {
     return proposal?.textContent.includes('Test lighting desk') && proposal.textContent.includes('IST');
   });
   await manager.layout('Voice proposal review');
+  await manager.fill('#transcript', 'Pending critical tasks batao');
+  await manager.click('Send edited command');
+  await manager.waitFor('Critical task result and unchanged proposal', () =>
+    document.querySelector('.intelligence-results')?.textContent.includes('Layout fixture task') &&
+    document.querySelector('.proposal-panel')?.textContent.includes('Test lighting desk'));
+  await manager.layout('Intelligence results');
   await manager.click('Confirm', '.proposal-panel');
   await manager.waitFor('Confirmed proposal clears', () => document.querySelector('.bubble.created') &&
     !document.querySelector('.proposal-panel'));

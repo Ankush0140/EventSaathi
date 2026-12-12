@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Mic, SendHorizontal, Sparkles, Square, Volume2, VolumeX, X } from 'lucide-react';
 import { dateLabel, timeLabel } from './api';
 import { assistantGuidance } from './assistantGuidance';
+import { AssistantMessage } from './AssistantMessage';
 import { languages, useSpeech } from './speech';
 import { draftAfterReply, taskProposalIsStale } from './proposals';
 
@@ -188,7 +189,7 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
         return;
       }
       setDraft(current => draftAfterReply(current, answer));
-      setMessages(previous => [...previous, { role: 'assistant', message: answer.message, spoken: answer.spoken, kind: answer.kind, suggestions: answer.suggestions }]);
+      setMessages(previous => [...previous, { role: 'assistant', message: answer.message, spoken: answer.spoken, kind: answer.kind, intent: answer.intent, suggestions: answer.suggestions }]);
       if (['created', 'completed', 'edited', 'deleted', 'started', 'issue_reported'].includes(answer.kind)) onUpdate(answer.dashboard);
       const needsReply = ['confirm', 'clarify'].includes(answer.kind);
       const continueVoice = fromVoice && needsReply ? voice.start : undefined;
@@ -285,7 +286,7 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
     <div ref={thread} className="thread" role="log" aria-label="Assistant conversation">
       {history.map((item, index) => <div key={index} className={'message-row ' + item.role}>
         {item.role === 'assistant' && <span className="message-icon"><Sparkles size={14} /></span>}
-        <div className={'bubble ' + (item.kind || '')}>{item.message.split('\n').map((line, row) => <div key={row}>{line}</div>)}</div>
+        <AssistantMessage item={item} />
       </div>)}
       {busy && <div className="bubble">Checking your instruction…</div>}
     </div>
@@ -307,6 +308,11 @@ export function Assistant({ onUpdate, taskAction, request: eventApi, onSwitch, v
       {suggestions.map(text => <button key={text} className="plain-action" type="button" disabled={inputDisabled}
         onClick={() => { setTranscript(text); field.current?.focus(); }}>{text}</button>)}
     </div>}
+    <details className="intelligence-examples">
+      <summary>{guidance.intelligenceLabel}</summary>
+      <div>{guidance.intelligenceExamples.map(text => <button key={text} type="button" className="plain-action"
+        disabled={inputDisabled} onClick={() => { setTranscript(text); field.current?.focus(); }}>{text}</button>)}</div>
+    </details>
     <form className="transcript" onSubmit={event => {
       event.preventDefault();
       submit(transcript, { replace: Boolean(draft?.ready) });

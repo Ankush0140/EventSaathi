@@ -11,7 +11,7 @@ from .conversation import MUTATIONS, QUERIES, VoiceContext, process_turn
 from .event import LEGACY_EVENT_ID
 from .event_management import LEGACY_WORKSPACE, WORKSPACE_PATTERN
 from .event_voice import event_reference, handle_event_reference
-from .intent import classify
+from .intent import INTELLIGENCE_QUERIES, classify
 from .readiness import calculate_readiness
 from .replies import read_query, reply
 
@@ -60,14 +60,14 @@ def save_draft(db, scope, context, draft, instant, workspace):
         """, (*scope, context, json.dumps(draft, ensure_ascii=False), instant + DRAFT_TTL, workspace))
 
 
-def workspace_scope(db, auth, request, now, event_id, turn):
+def workspace_scope(db, auth, request, now, event_id, turn, *, require_selected=False):
     user, session = auth.identify(db, request, now, write=True)
     access = event_access(db, event_id, user["id"])
     selected = db.execute("SELECT event_id FROM selected_events WHERE auth_session=? AND workspace_id=?",
                           (session,turn.workspace_id)).fetchone()
     if selected and selected["event_id"] != event_id:
         raise HTTPException(409, "The selected event changed. Open the event again before sending a command.")
-    if selected is None and turn.workspace_id != LEGACY_WORKSPACE:
+    if selected is None and (require_selected or turn.workspace_id != LEGACY_WORKSPACE):
         raise HTTPException(409, "Open this event in this workspace before sending a command.")
     scope = (event_id,user["id"],session,digest(f"{turn.workspace_id}:{turn.session_id}"))
     return user, session, access, scope
@@ -108,20 +108,23 @@ def voice_routes(store, auth, clock):
     def conversation(turn: Turn, request: Request, event_id: int):
         now = clock()
         instant = int(now.timestamp())
-        reference = event_reference(turn.text)
-        if (reference and reference[1]) or classify(turn.text).intent in QUERIES:
+        initial = classify(turn.text)
+        intelligence = initial.intent in INTELLIGENCE_QUERIES
+        reference = None if intelligence else event_reference(turn.text)
+        if (reference and reference[1]) or initial.intent in QUERIES:
             with store.connect() as db:
                 db.execute("BEGIN")
-                user, session, access, scope = workspace_scope(db, auth, request, now, event_id, turn)
+                user, session, access, scope = workspace_scope(db, auth, request, now, event_id, turn,
+                                                               require_selected=intelligence)
                 saved = db.execute(f"SELECT 1 FROM scoped_receipts WHERE {SCOPE_SQL} AND request_id=? AND expires_at>?",
                                    (*scope,turn.request_id,instant)).fetchone()
                 if saved:
                     raise HTTPException(409, "This request must be retried with a new request ID.")
                 teams = store.team_catalog(db, event_id)
-                reference = event_reference(turn.text, teams.values())
+                reference = None if intelligence else event_reference(turn.text, teams.values())
                 if reference and reference[1]:
                     return add_diagnostics(handle_event_reference(db, store, turn, user, session, now, reference), turn)
-                instruction = classify(turn.text, teams.values())
+                instruction = initial if intelligence else classify(turn.text, teams.values())
                 if instruction.intent in QUERIES:
                     row = db.execute(f"SELECT draft FROM scoped_conversations WHERE {SCOPE_SQL} AND context=? AND expires_at>?",
                                      (*scope,access.context,instant)).fetchone()
