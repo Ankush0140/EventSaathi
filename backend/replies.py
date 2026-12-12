@@ -2,6 +2,7 @@
 from datetime import datetime
 import re
 
+from .coordination import COMPLETED_TASK_STATUS
 from .event import IST
 from .intent import NON_INSTRUCTION, TEAM_CUE, Intent
 from .parser import clean, parse, spoken_deadline, team_mentions, words
@@ -95,7 +96,7 @@ def listed(draft, headline, rows, labels, speech_labels):
 
 
 def is_overdue(task, now):
-    return task["status"] != "completed" and datetime.fromisoformat(task["due_at"]).astimezone(IST) < now.astimezone(IST)
+    return task["status"] != COMPLETED_TASK_STATUS and datetime.fromisoformat(task["due_at"]).astimezone(IST) < now.astimezone(IST)
 
 
 def read_query(db, turn, instruction, now, draft):

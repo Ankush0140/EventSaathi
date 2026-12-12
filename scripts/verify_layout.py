@@ -39,12 +39,16 @@ def main():
             connection.execute("INSERT INTO event_memberships(event_id,user_id,role,team_id) VALUES (1,?,'member','production')",
                                (member_id,))
             connection.execute("""
-                INSERT INTO tasks(event_id,title,assigned_team_id,assignee_user_id,due_at,status,created_at)
-                VALUES (1,'Layout fixture task','production',?,?,'open',?)
+                INSERT INTO tasks(event_id,title,assigned_team_id,assignee_user_id,due_at,status,created_at,priority)
+                VALUES (1,'Layout fixture task','production',?,?,'open',?,'urgent')
             """, (member_id, (now + timedelta(hours=1)).isoformat(), now.isoformat()))
         env = {**os.environ, "EVENTSAATHI_AUTH_MODE": "localhost", "EVENTSAATHI_DB": str(db)}
-        server = subprocess.Popen([sys.executable, "-m", "uvicorn", "backend.main:app", "--host", "127.0.0.1",
-                                   "--port", "3316", "--no-access-log"], env=env)
+        server = subprocess.Popen([
+            sys.executable, "-c",
+            'import os, uvicorn; from backend.main import create_app; '
+            'uvicorn.run(create_app(static_directory=os.environ.get("EVENTSAATHI_LAYOUT_DIST")), '
+            'host="127.0.0.1", port=3316, access_log=False)',
+        ], env=env)
         browser = None
         try:
             profile = Path(chrome_directory)

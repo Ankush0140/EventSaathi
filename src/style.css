@@ -168,6 +168,21 @@ h1, h2, h3, p { margin: 0; }
 .task-indicator { width: 15px; height: 15px; display: grid; place-items: center; flex: 0 0 15px; border: 1px solid #b9a9d9; border-radius: 50%; }
 .task-indicator.done { border-color: #98d4c0; background: #dff3e9; color: #27775d; }
 .status-pill, .team-pill { border-radius: 20px; padding: 2px 7px; font-size: .75rem; font-weight: 700; white-space: nowrap; }
+.readiness-card { margin-bottom: 16px; }
+.readiness-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.readiness-heading h2 { margin-right: auto; font-size: 1.06rem; }
+.readiness-card > p { margin-top: 6px; color: var(--muted); font-size: .875rem; }
+.readiness-card h3 { margin-top: 12px; font-size: .875rem; font-weight: 700; }
+.readiness-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr));
+  gap: 8px;
+  margin: 6px 0 10px;
+}
+.readiness-metrics > div { padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; }
+.readiness-metrics dt { font-size: .8rem; color: var(--muted); }
+.readiness-metrics dd { margin: 3px 0 0; font-size: 1rem; font-weight: 750; }
+
 .task-meta { flex-wrap: wrap; padding-left: 22px; margin-top: 7px; }
 .task-meta > span:nth-child(2) { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: .83rem; }
 .task-meta .task-id { margin-left: auto; color: var(--muted); font-size: .75rem; }

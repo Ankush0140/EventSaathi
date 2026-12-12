@@ -12,6 +12,9 @@ from .store import Store
 
 Priority = Literal["low", "normal", "high", "urgent"]
 ExecutionStatus = Literal["pending", "in_progress", "completed"]
+URGENT_PRIORITY = "urgent"
+COMPLETED_TASK_STATUS = "completed"
+OPEN_ISSUE_STATUS = "open"
 
 
 class TaskUpdate(BaseModel):
@@ -105,7 +108,7 @@ def task_alerts(db, event_id, task_id, moment, previous=None):
         notify(db, event_id, audience, scope + ":reassigned", "A task was reassigned to you or your team.", moment)
     if previous is not None and current["due_at"] != previous["due_at"]:
         notify(db, event_id, audience, scope + ":deadline", "A task deadline changed.", moment)
-    if current["priority"] == "urgent" and (previous is None or previous["priority"] != "urgent"
+    if current["priority"] == URGENT_PRIORITY and (previous is None or previous["priority"] != URGENT_PRIORITY
                                            or (previous["assigned_team_id"], previous["assignee_user_id"]) != (team, assignee)):
         notify(db, event_id, audience, scope + ":urgent", "Check your task board for an urgent task.", moment)
 
@@ -115,7 +118,7 @@ def update_status(db, access, task, status, now):
         raise HTTPException(403, "You cannot update this task.")
     if not access.manager and (status == "pending" or task["status"] == "completed"):
         raise HTTPException(403, "Only a manager can reopen or reset this task.")
-    completed = status == "completed"
+    completed = status == COMPLETED_TASK_STATUS
     moment = now.isoformat()
     db.execute("""UPDATE tasks SET status=?,in_progress=?,completed_at=?,version=version+1
                   WHERE event_id=? AND id=?""",
@@ -148,7 +151,7 @@ def create_issue(db, access, details, now):
                              VALUES (?,?,?,?,?,?,?)""",
                           (access.event_id, access.user_id, details.team_id, details.title, details.description,
                            details.priority, moment)).lastrowid
-    if details.priority == "urgent":
+    if details.priority == URGENT_PRIORITY:
         notify(db, access.event_id, recipients(db, access.event_id), f"issue:{issue_id}:reported",
                "An urgent execution issue was reported.", moment)
     return issue_id
@@ -233,7 +236,7 @@ def coordination_routes(store, auth, clock):
             row = db.execute("SELECT status FROM issues WHERE id=? AND event_id=?", (issue_id, event_id)).fetchone()
             if row is None:
                 raise HTTPException(404, "Issue not found.")
-            if row["status"] == "open":
+            if row["status"] == OPEN_ISSUE_STATUS:
                 db.execute("""UPDATE issues SET status='resolved',resolved_at=?,resolved_by=?
                               WHERE id=? AND event_id=?""", (now.isoformat(), user["id"], issue_id, event_id))
         return {"ok": True}

@@ -83,16 +83,23 @@ async function newPage() {
           const mic = bounds('.mic');
           const cta = bounds('.hero-action');
           const arrow = bounds('.hero-action svg');
+          const card = bounds('.readiness-card');
+          const readinessFits = [...document.querySelectorAll('.readiness-metrics > div')]
+            .every(metric => {
+              const rect = metric.getBoundingClientRect();
+              return rect.left >= card.left && rect.right <= card.right && metric.scrollWidth <= metric.clientWidth;
+            });
           const font = getComputedStyle(select);
           const canvas = document.createElement('canvas').getContext('2d');
           canvas.font = font.fontSize + ' ' + font.fontFamily;
           const eventText = canvas.measureText(select.selectedOptions[0].text).width;
           const nav = [...document.querySelectorAll('.sidebar nav button')].map(button => button.getBoundingClientRect());
-          return { noOverlap: locale.bottom <= mic.top, arrowAligned: Math.abs(arrow.top + arrow.height / 2 - cta.top - cta.height / 2) <= 2,
+          return { readinessFits, noOverlap: locale.bottom <= mic.top, arrowAligned: Math.abs(arrow.top + arrow.height / 2 - cta.top - cta.height / 2) <= 2,
             eventTextFits: select.clientWidth >= eventText + 38, touchSize: locale.height >= 44 && mic.height >= 44 && bounds('.send-button').width >= 44,
             nav: nav.every(button => button.top === nav[0].top && button.width >= 44 && button.height >= 44) };
         });
         assert.ok(geometry.noOverlap && geometry.arrowAligned && geometry.touchSize, label + ' controls at ' + width);
+        assert.ok(geometry.readinessFits, label + ' readiness metrics at ' + width);
         if (width <= 430) assert.ok(geometry.eventTextFits && geometry.nav, label + ' compact header at ' + width);
       }
     }
@@ -130,6 +137,7 @@ try {
   await manager.click('Open event');
   await manager.text('Manager overview');
   await manager.text('Event tasks');
+  await manager.text('Event readiness');
   await manager.layout('Manager overview and voice assistant');
   await manager.click('Go to Voice assistant');
   assert.equal(await manager.evaluate(() => document.activeElement.id), 'voice-assistant');
@@ -172,6 +180,7 @@ try {
   await member.click('Open event');
   await member.text('Team member overview');
   await member.text('My upcoming work');
+  await member.text('Team readiness');
   await member.layout('Team member overview');
   await member.click('Try an example');
   assert.match(await member.evaluate(() => document.querySelector('#transcript').value), /complete/i);
@@ -189,6 +198,8 @@ try {
   const title = complete.replace(/^Complete /, '');
   await manager.waitFor('Manager sees member completion from polling', title => [...document.querySelectorAll('.activity-row')]
     .some(row => row.textContent.includes(title) && row.textContent.includes('Completed')), title);
+  await manager.waitFor('Manager readiness updates after member completion', () =>
+    document.querySelector('.readiness-card .status-pill')?.textContent === 'Ready');
   assert.deepEqual(runtimeErrors, []);
   console.log(JSON.stringify({ browser: (await command('Browser.getVersion')).product, widths, checked, synchronized: true }));
 } finally {

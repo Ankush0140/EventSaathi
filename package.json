@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 3000 --strictPort",
     "build": "vite build",
-    "test": "node --test tests/speech.test.js tests/auth.test.js tests/events.test.js tests/sync.test.js tests/proposals.test.js"
+    "test": "node --test tests/speech.test.js tests/auth.test.js tests/events.test.js tests/sync.test.js tests/proposals.test.js tests/readiness.test.js"
   },
   "dependencies": {
     "lucide-react": "0.468.0",

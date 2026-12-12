@@ -12,6 +12,7 @@ from .event import LEGACY_EVENT_ID
 from .event_management import LEGACY_WORKSPACE, WORKSPACE_PATTERN
 from .event_voice import event_reference, handle_event_reference
 from .intent import classify
+from .readiness import calculate_readiness
 from .replies import read_query, reply
 
 DRAFT_TTL = 15 * 60
@@ -38,10 +39,12 @@ class Turn(BaseModel):
         return value.strip()
 
 
-def scoped_dashboard(store, db, access):
-    return store.read_dashboard(db, access.event_id,
-                                team_id=None if access.manager else access.team_id,
+def scoped_dashboard(store, db, access, now):
+    team_id = None if access.manager else access.team_id
+    data = store.read_dashboard(db, access.event_id, team_id=team_id,
                                 user_id=None if access.manager else access.user_id, viewer_id=access.user_id)
+    data["readiness"] = calculate_readiness(data["tasks"], data["issues"], team_id=team_id, now=now)
+    return data
 
 
 def save_draft(db, scope, context, draft, instant, workspace):
@@ -87,9 +90,10 @@ def voice_routes(store, auth, clock):
     def dashboard(request: Request, response: Response, event_id: int):
         with store.connect() as db:
             db.execute("BEGIN")
-            user, _ = auth.identify(db, request, clock())
+            now = clock()
+            user, _ = auth.identify(db, request, now)
             access = event_access(db, event_id, user["id"])
-            data = scoped_dashboard(store, db, access)
+            data = scoped_dashboard(store, db, access, now)
             tag = '"' + digest(json.dumps([event_id, access.user_id, access.context, data], sort_keys=True)) + '"'
             if request.headers.get("if-none-match") == tag:
                 return Response(status_code=304, headers={"ETag": tag})
@@ -169,7 +173,7 @@ def voice_routes(store, auth, clock):
                 """, (*scope, turn.request_id, access.context, request_hash,
                       json.dumps(response, ensure_ascii=False), instant + RECEIPT_TTL, turn.workspace_id))
             if response["kind"] in MUTATIONS:
-                response["dashboard"] = scoped_dashboard(store, db, access)
+                response["dashboard"] = scoped_dashboard(store, db, access, now)
         return add_diagnostics(response, turn)
 
     return router

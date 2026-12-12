@@ -11,6 +11,7 @@ import { createDashboardSync, myTasks } from './sync';
 import { Issues, Notifications, TaskDialog } from './Coordination';
 import { Assistant } from './Assistant';
 import { Activity, Hero, Itinerary, Stats, Tasks, Teams } from './Dashboard';
+import { ReadinessCard } from './ReadinessCard';
 import './style.css';
 
 const navigation = [
@@ -225,6 +226,7 @@ function Workspace({ session, event, changeEvent, expire, logout, error, voiceNo
           <Hero event={data?.event} name={event.name} manager={manager}
             onView={() => navigate('tasks')} />
           {data && <Stats tasks={taskView} personal={!manager} />}
+          <ReadinessCard readiness={data?.readiness} />
           <div className="workspace-grid">
             {data && <Tasks tasks={taskView} teams={teamMap} manager={manager && writable}
               title={manager ? 'Event tasks' : 'My upcoming work'} onAction={writable ? requestTaskAction : undefined}
