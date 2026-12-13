@@ -22,6 +22,12 @@ Open <http://localhost:3300> and sign in as `reviewer-manager` using the passwor
 
 Docker is optional. [Direct Windows setup](#build-and-run-directly-on-windows) runs the same local app. For laptop and phone testing, use [private HTTPS on a trusted LAN](docs/PHASE5.md#private-https-on-a-trusted-lan). Keep certificate files outside the checkout and trust the issuing CA on both devices. The finale build is intended for private review.
 
+## Phase 7.4 acceptance
+
+The Phase 7 localhost build passed the private two-browser jury rehearsal. The operator reported 265 backend and 37 frontend tests passed (302 total), and earlier headless testing passed 96 responsive checks. English, Hindi and Hinglish readiness queries passed. The Production Executive completed a task by voice, the manager view synchronized, and a read-only SQLite query confirmed one completion activity after a repeated confirmation.
+
+Intermittent speech recognition errors were recoverable through the editable transcript. Physical mobile and Phase 7 HTTPS acceptance remain untested. Public deployment is NO-GO while dependency advisories remain open. [Phase 7.4 acceptance report](docs/PHASE7_4.md)
+
 ## Round 3 verification
 
 The counts below are the previously verified Round 3 application baseline. The follow-up Phase 6 changes add operator documentation and a recovery helper.
